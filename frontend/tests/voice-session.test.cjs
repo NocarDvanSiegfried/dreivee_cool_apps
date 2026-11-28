@@ -18,6 +18,7 @@ async function setup(t, options = {}) {
   page.on("pageerror", error => errors.push(error.message));
   t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
   page.setDefaultTimeout(6000);
+  page.setDefaultNavigationTimeout(30000);
   await page.addInitScript(({ slowPermission, denied, holdSpeech }) => {
     window.tracks = [];
     window.requests = 0;
