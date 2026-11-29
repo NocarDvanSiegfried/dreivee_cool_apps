@@ -5,7 +5,7 @@ import re
 from openai import APIError, OpenAI
 
 from .demo_ride import ACTIONS, ORDERS
-from .llm_service import AssistantUnavailable, system_instructions
+from .llm_service import AssistantUnavailable, REPLY_FORMAT, parse_reply, system_instructions
 
 
 def normalize(text):
@@ -98,7 +98,7 @@ TOOL = {
 def interpret(text, state, history):
     cmd = local_intent(text, state)
     if cmd:
-        return cmd, ""
+        return cmd, None
     model = os.getenv("OPENAI_MODEL")
     if not model or not os.getenv("OPENAI_API_KEY"):
         raise AssistantUnavailable()
@@ -115,17 +115,17 @@ def interpret(text, state, history):
         with OpenAI(timeout=10, max_retries=0) as client:
             response = client.responses.create(model=model, instructions=instructions,
                 input=[*history, {"role": "user", "content": text}], tools=[TOOL],
-                parallel_tool_calls=False, max_output_tokens=300, store=False)
+                text={"format": REPLY_FORMAT}, parallel_tool_calls=False, max_output_tokens=300, store=False)
         if response.status != "completed":
             raise AssistantUnavailable()
         for item in response.output:
             if item.type == "function_call" and item.name == "ride_command":
                 cmd = json.loads(item.arguments)
                 if isinstance(cmd, dict) and cmd.get("action") in ACTIONS:
-                    return cmd, ""
+                    return cmd, None
                 raise AssistantUnavailable()
         if response.output_text.strip():
-            return None, response.output_text.strip()
+            return None, parse_reply(response.output_text)
     except (APIError, OSError, ValueError) as exc:
         raise AssistantUnavailable() from exc
     raise AssistantUnavailable()

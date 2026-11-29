@@ -60,24 +60,29 @@ class DemoThrottle(AnonRateThrottle):
     rate = "120/min"
 
 
-def result(ride, answer, status="ok"):
+def result(ride, answer, status="ok", speech=None):
     snapshot = DemoSnapshot({**ride.state, "revision": ride.revision}).data
-    return {"answer": answer, "state": snapshot, "status": status}
+    payload = {"answer": answer, "state": snapshot, "status": status}
+    if speech:
+        payload["tts_text"] = speech
+    return payload
 
 
 def run_demo(context, cmd=None, transcript=None, history=()):
     ride, _ = DemoRide.objects.get_or_create(pk=context["session"], defaults={"state": initial_state()})
+    reply = ""
+    speech = None
     if transcript and ride.revision == context["revision"] and ride.last_request != context["request_id"]:
         try:
-            cmd, reply = interpret(transcript, ride.state, history)
+            cmd, model_reply = interpret(transcript, ride.state, history)
+            if model_reply:
+                reply, speech = model_reply["text"], model_reply["tts_text"]
         except AssistantUnavailable:
             return result(ride, "Не разобрала фразу. Попробуй ещё раз.", "partial")
-    else:
-        reply = ""
     with transaction.atomic():
         ride = DemoRide.objects.select_for_update().get(pk=ride.pk)
         if ride.last_request == context["request_id"]:
-            return result(ride, ride.last_reply)
+            return result(ride, ride.last_reply, speech=ride.state.get("last_speech"))
         if cmd and cmd["action"] == "resume":
             ride.state.update(focus=None, pending=None, draft=None)
             reply = "Состояние поездки восстановлено."
@@ -88,8 +93,9 @@ def run_demo(context, cmd=None, transcript=None, history=()):
         ride.revision += 1
         ride.last_request = context["request_id"]
         ride.last_reply = reply
+        ride.state["last_speech"] = speech
         ride.save()
-        return result(ride, reply)
+        return result(ride, reply, speech=speech)
 
 
 @extend_schema(operation_id="applyDemoCommand", request=DemoCommandRequest, responses={200: DemoReply})
