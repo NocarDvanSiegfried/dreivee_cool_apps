@@ -25,7 +25,7 @@ from .llm_service import AssistantUnavailable
 from .models import DemoDriverPreferences, DemoRide, FinalReplay
 from .overlap import REPEAT
 from .prepared_speech import CLIPS, clip_url, select_clip, voice_matches
-from .word_forms import spoken_route
+from .word_forms import plural, spoken_route
 from .transcription import is_transcription_artifact
 from .history import reply_for_driver
 from .rag import service as rag_service
@@ -248,6 +248,37 @@ ORDER_VERB = re.compile(r"\b(?:бери|беру|возьми|принимай|�
 ORDER_ACTIONS = {"accept", "bid", "decline", "proactive_accept", "proactive_bid", "proactive_skip",
                  "request_cancel", "cancel_trip", "finish", "finish_direct", "confirm_finish",
                  "earnings_configure", "clarify_bid", "smart_enable", "smart_disable"}
+PICKUP_QUESTION = re.compile(
+    r"(?:а )?(?:далеко ехать|далеко подавать|сколько (?:еще )?(?:времени )?"
+    r"(?:ехать до пассажира|до пассажира|до подачи|подача займет))"
+)
+
+
+def pickup_answer(ride, context):
+    state = ride.state
+    stage = state["stage"]
+    if stage in {"waiting", "trip"}:
+        text = "Вы уже на месте. Ждём пассажира." if stage == "waiting" else "Подача завершена. Поездка уже началась."
+        return result(ride, text, log_details={"action": "info", "order_id": state["order"]})
+    if stage == "pickup":
+        key = state["order"]
+    elif stage == "offer":
+        key = context.get("spoken_order")
+        if key and (key not in state["visible"] or
+                    context.get("spoken_order_version") != recommendation_version(state, key)):
+            return result(ride, "Озвученный заказ уже недоступен.")
+        if not key and not state.get("replay", {}).get("competition") and state.get("focus") in state["visible"]:
+            key = state["focus"]
+        if not key:
+            return result(ride, "По какому заказу уточнить время подачи?")
+    else:
+        return result(ride, "Сейчас нет активной подачи.")
+    minutes = order_book(state).get(key, {}).get("pickup_minutes")
+    if minutes is None:
+        return result(ride, "Время подачи пока неизвестно.")
+    unit = plural(minutes, ("минута", "минуты", "минут"))
+    return result(ride, f"До пассажира примерно {minutes} {unit}.",
+                  log_details={"action": "info", "order_id": key})
 
 
 def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=True):
@@ -279,15 +310,8 @@ def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=Tru
             text = "; ".join(f'заказ {key}: {orders[key]["fare"]} рублей' for key in order_ids)
             yield "answer", result(ride, text, log_details={"action": "info", "order_ids": order_ids})
         return
-    if (transcript and ride.state.get("replay", {}).get("competition") and ride.state["stage"] == "offer"
-            and re.fullmatch(r"(?:а )?(?:далеко ехать|далеко подавать|сколько ехать до пассажира)", normalize(transcript))):
-        key = context.get("spoken_order")
-        if key not in ride.state["visible"] or context.get("spoken_order_version") != recommendation_version(ride.state, key):
-            yield "answer", result(ride, "Озвученный заказ уже недоступен.")
-        else:
-            pickup = order_book(ride.state)[key]["pickup_minutes"]
-            yield "answer", result(ride, f"Подача займёт около {pickup} мин.",
-                                   log_details={"action": "info", "order_id": key})
+    if transcript and PICKUP_QUESTION.fullmatch(normalize(transcript)):
+        yield "answer", pickup_answer(ride, context)
         return
     if (transcript and agenda.matches_question(normalize(transcript))
             and not (rag_service.enabled() and rag_service.is_rag_question(transcript))):
@@ -878,7 +902,7 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
                     pending_preferences.update(cmd)
                     updates.update({key: mode.get(key) for key in earnings.PREFERENCE_FIELDS if key in pending_preferences})
                 elif cmd.get("preference_only"):
-                    updates["city_only"] = mode["city_only"]
+                    updates.update({key: mode.get(key) for key in earnings.PREFERENCE_FIELDS if key in cmd})
                 if "work_area" in updates or "home_direction" in updates:
                     updates.update(work_area=mode["work_area"], home_direction=mode["home_direction"])
                 save_preferences(ride.state, updates)

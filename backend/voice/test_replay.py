@@ -275,6 +275,7 @@ class ReplayTests(TestCase):
             self.assertIn("попроси рекомендацию", without_speech["answer"])
             heard = {"spoken_order": "101", "spoken_order_version": version}
             self.assertEqual(speak("А далеко ехать?", **heard)["log_details"]["order_id"], "101")
+            self.assertEqual(speak("А сколько до подачи?", **shown, **heard)["log_details"]["order_id"], "101")
             clock.return_value += 5
             stale = speak("Бери", **shown, **heard)
             self.assertIn("Условия заказа изменились", stale["answer"])

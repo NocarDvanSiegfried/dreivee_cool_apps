@@ -306,7 +306,8 @@ def local_intent(text, state):
         return map_command
     if RECOMMEND.match(phrase):
         return {"action": "recommend"}
-    if "?" not in text or earnings.START.match(phrase) or earnings.STOP.fullmatch(phrase) or earnings.STATUS.fullmatch(phrase):
+    if ("?" not in text or earnings.START.match(phrase) or earnings.STOP.fullmatch(phrase)
+            or earnings.STATUS.fullmatch(phrase) or earnings.CLEAR_MIN_FARE.fullmatch(phrase)):
         mode_command = earnings.earnings_intent(request if request.startswith("откликайся сама") else phrase, state)
         if mode_command:
             return mode_command

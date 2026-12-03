@@ -20,6 +20,21 @@ class ScenarioTests(TestCase):
         return run_demo(dict(session=self.ride.pk, revision=self.ride.revision, request_id=uuid4()),
                         transcript=transcript)
 
+    @patch("voice.demo_api.interpret")
+    def test_pickup_question_uses_current_order_without_model(self, interpret):
+        phrase = "А сколько до подачи?"
+        self.assertEqual(self.turn(phrase)["answer"], "По какому заказу уточнить время подачи?")
+        self.ride.state.update(stage="pickup", order="market", focus="theatre")
+        self.ride.save(update_fields=["state"])
+        answer = self.turn(phrase)
+        self.assertEqual(answer["answer"], "До пассажира примерно 4 минуты.")
+        self.assertEqual(answer["log_details"], {"action": "info", "order_id": "market"})
+        self.assertEqual(answer["state"]["stage"], "pickup")
+        self.ride.state["stage"] = "waiting"
+        self.ride.save(update_fields=["state"])
+        self.assertEqual(self.turn(phrase)["answer"], "Вы уже на месте. Ждём пассажира.")
+        interpret.assert_not_called()
+
     def test_completed_rating_and_gratitude_keep_the_correct_context(self):
         self.ride.state.update(stage="trip", order="market", price=420)
         self.ride.save(update_fields=["state"])
