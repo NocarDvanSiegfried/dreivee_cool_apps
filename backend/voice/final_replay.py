@@ -11,7 +11,7 @@ from .replay import ArchiveUnavailable, instant, replay_order, zone_distances
 
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-COMPETITION_SECONDS = 600
+MIN_COMPETITION_SECONDS = 600
 LOCAL_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?")
 
 
@@ -120,9 +120,8 @@ def import_fragment(files):
     if not frames:
         raise ValidationError("В feed_snapshots.csv нужен хотя бы один снимок ленты.")
     start = min(frames[0][0], notices[0][0]) if notices else frames[0][0]
-    end = start + timedelta(seconds=COMPETITION_SECONDS)
-    if frames[-1][0] > end or (notices and notices[-1][0] > end):
-        raise ValidationError("Загрузите фрагмент продолжительностью до 10 минут.")
+    last_event = max(frames[-1][0], notices[-1][0]) if notices else frames[-1][0]
+    end = max(last_event, start + timedelta(seconds=MIN_COMPETITION_SECONDS))
     ids = {key for _, entries, _ in frames for key, _ in entries}
     ids.update(key for _, key, _, _ in notices)
 

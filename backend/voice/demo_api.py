@@ -730,18 +730,7 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
                         apply_command(ride.state, {"action": "earnings_stop"})
                         reply += " Автоотклики выключены."
                 if cmd["action"] == "shift_start":
-                    mode = ride.state["earnings"]
-                    if mode["enabled"]:
-                        reply = "Статус «Свободен». Откликаюсь по вашим условиям."
-                    else:
-                        setup = {"action": "earnings_configure"}
-                        if mode["min_fare"] is not None:
-                            setup["min_fare"] = mode["min_fare"]
-                        orders = order_book(ride.state)
-                        visible = [orders[key] for key in ride.state["visible"] if key in orders]
-                        reply = "Статус «Свободен». " + earnings.configure(
-                            mode, setup, visible, context.get("driver_position", work_area.DRIVER_START),
-                        )
+                    reply = "Вы на линии. Слежу за заказами."
             ride.state["driver_free"] = smart_enabled
         elif cmd and cmd["action"] == "feed_refresh":
             replay.advance_manual_feed(ride.state, time.time())

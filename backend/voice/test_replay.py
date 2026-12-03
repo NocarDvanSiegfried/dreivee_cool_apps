@@ -60,6 +60,30 @@ class ReplayTests(TestCase):
     def setUp(self):
         self.client = FinalReplayClient(self.client)
 
+    def test_competition_import_accepts_events_after_fifteen_minutes(self):
+        for last_time, expected_end in (
+            ("07:09:59", "07:10:00"), ("07:10:00", "07:10:00"),
+            ("07:10:01", "07:10:01"), ("07:15:00", "07:15:00"),
+            ("07:20:00", "07:20:00"),
+        ):
+            for last_source in ("feed_snapshots", "smart_notifications"):
+                with self.subTest(last_time=last_time, last_source=last_source):
+                    files = {
+                        "zone_distances": "zone_a,zone_b,distance_km\n1,1,0\n",
+                        "feed_snapshots": "ts,order_ids,pickup_m\n2025-12-01 07:00:00,101,300\n",
+                        "smart_notifications": "sent_ts,order_id,pickup_m,price\n",
+                        "orders": ("order_id,created_ts,from_zone,to_zone,passenger_price,recommended_price,trip_duration_s\n"
+                                   "101,2025-12-01 06:59:59,1,1,500,,180\n"),
+                    }
+                    fields = "101,300" if last_source == "feed_snapshots" else "101,300,500"
+                    files[last_source] += f"2025-12-01 {last_time},{fields}\n"
+                    response = self.client.post("/api/demo/replay/final/", {
+                        name: SimpleUploadedFile(name + ".csv", value.encode()) for name, value in files.items()
+                    })
+                    self.assertEqual(response.status_code, 201, response.content)
+                    end = datetime.fromisoformat(response.json()["state"]["replay"]["end"])
+                    self.assertEqual(end.strftime("%H:%M:%S"), expected_end)
+
     def test_imported_geography_is_session_local(self):
         def distance_rows(detour):
             return ("zone_a,zone_b,distance_km\n" + "".join(
