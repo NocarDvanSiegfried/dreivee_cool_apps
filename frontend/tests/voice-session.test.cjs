@@ -149,11 +149,16 @@ test("compact avatar holds its thinking hand until the reply starts", async t =>
 test("voice advice waits until the driver ends the conversation and opts in", async t => {
   const page = await setup(t, { startOnMap: true, waitForAvatar: true });
   let polls = 0;
-  let claims = 0;
+  const claims = [];
+  const audible = [];
   await page.route("**/api/demo/recommendation/", route => {
     const data = route.request().postDataJSON();
+    if (data.audio_started) {
+      audible.push(data.audio_started);
+      return route.fulfill({ status: 204 });
+    }
     if (data.candidate) {
-      claims++;
+      claims.push(data.request_id);
       return route.fulfill({ json: { claim: data.request_id } });
     }
     polls++;
@@ -169,11 +174,15 @@ test("voice advice waits until the driver ends the conversation and opts in", as
   await orb.locator('[data-avatar-state="listening"]').waitFor();
   await page.waitForTimeout(3200); // Two poll intervals of silence inside the same conversation.
   assert.equal(polls, 0);
+  const acknowledged = page.waitForResponse(response => response.url().endsWith("/api/demo/recommendation/") &&
+    Boolean(response.request().postDataJSON()?.audio_started) && response.status() === 204);
   await orb.click();
   await page.waitForFunction(() => window.tracks.length >= 2);
   await orb.locator('[data-avatar-state="listening"]').waitFor();
+  await acknowledged;
   assert.equal(polls, 1);
-  assert.equal(claims, 1);
+  assert.equal(claims.length, 1);
+  assert.deepEqual(audible, claims);
 });
 
 async function enterAssistant(page) {

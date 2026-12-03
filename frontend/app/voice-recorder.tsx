@@ -559,7 +559,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
           (ride.relocation && spokenRelocation.current !== ride.relocation)))) return;
     proactivePending.current = true;
     const voiceSession = session.current;
-    const request = async (extra: Record<string, string | number | null> = {}, signal?: AbortSignal) =>
+    const request = async (extra: Record<string, string | number | boolean | null> = {}, signal?: AbortSignal) =>
       fetch(`${apiOrigin}/api/demo/recommendation/`, {
         method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...await ride.context(), ...extra }), signal,
@@ -578,12 +578,13 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
         if (claim) return voiceSession === session.current && canAwaitReply() && orderStillVisible(advice.order, advice.deadline);
         if (voiceSession !== session.current || !stillQuiet()) return false;
         claim = crypto.randomUUID();
-        const checked = await request({ candidate: advice.order, bid: advice.bid, candidate_deadline: advice.deadline ?? null, request_id: claim,
+        const checked = await request({ candidate: advice.order, bid: advice.bid, candidate_deadline: advice.deadline ?? null, request_id: claim, await_delivery: true,
           ...(advice.order_version && { order_version: advice.order_version }) }, signal);
         if (checked.status !== 200) return false;
         return voiceSession === session.current && stillQuiet() && (advice.deadline == null || ride.clock.now() < advice.deadline);
       }, () => {
         if (advice.order_version) rememberOrder(advice.order, advice.order_version);
+        if (claim) void request({ audio_started: claim }, AbortSignal.timeout(3500)).catch(() => {});
       });
       if (started && claim && voiceSession === session.current && canAwaitReply()) {
         conversation.announce(advice.answer);
