@@ -651,7 +651,7 @@ class ReplayTests(TestCase):
                     return response
 
                 self.assertEqual(ask()["order"], "101")
-                context["smart_enabled"] = driver("Начнём смену")["smart_enabled"]
+                context["smart_enabled"] = driver("Поменяй статус на свободен")["smart_enabled"]
                 notice = ask()
                 self.assertEqual((notice["order"], notice["bid"]), ("102", 600))
                 ask({"candidate": "102", "bid": 600})

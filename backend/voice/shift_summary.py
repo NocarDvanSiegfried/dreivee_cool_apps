@@ -7,6 +7,8 @@ BREAK_SNOOZE = 30 * 60
 
 
 def break_due(state, now):
+    if state.get("break_advice_acknowledged"):
+        return False
     if state["stage"] != "offer" or state.get("work_state") or state.get("replay_ended") or state.get("earnings", {}).get("offer"):
         return False
     start = state.get("replay", {}).get("started_at", state.get("shift_timing", {}).get("since", now))

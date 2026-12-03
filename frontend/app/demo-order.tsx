@@ -1289,9 +1289,16 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
           <Dialog.Content asChild aria-describedby={undefined}>
             <MapSheet className="trip-dialog" data-cancel={!rating && prompt === "cancel" || undefined}>
               {!rating && prompt === "finish" && <TripSummary ride={ride} />}
-              <Dialog.Title>{rating ? "Оцените заказ" : prompt === "finish" ? "Вы выполнили заказ?" :
-                prompt === "cancel" ? "Почему вы отменили заказ?" :
-                "Завершите заказ, когда довезёте пассажира"}</Dialog.Title>
+              <div className="trip-dialog-header">
+                <Dialog.Title>{rating ? "Оцените заказ" : prompt === "finish" ? "Вы выполнили заказ?" :
+                  prompt === "cancel" ? "Почему вы отменили заказ?" :
+                  "Завершите заказ, когда довезёте пассажира"}</Dialog.Title>
+                <button className="trip-dialog-assistant" type="button"
+                  aria-label={mapVoice ? "Завершить голосовой разговор" : "Позвать Драйви"}
+                  aria-pressed={Boolean(mapVoice)} onClick={() => mapVoice ? endVoice("assistant-button") : startVoice()}>
+                  <AssistantAvatar state={mapVoice?.avatarState} />
+                </button>
+              </div>
               {rating ? <>
                 <div className="ride-rating" role="group" aria-label="Оценка заказа">
                   {[1, 2, 3, 4, 5].map(value => <button key={value} type="button" disabled={submitting}
