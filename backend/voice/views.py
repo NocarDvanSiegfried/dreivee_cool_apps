@@ -90,6 +90,10 @@ class VoiceTiming(serializers.Serializer):
     end_source = serializers.ChoiceField(choices=["vad", "manual"])
     outcome = serializers.ChoiceField(choices=["playing", "stt_error", "answer_error", "audio_error", "audio_blocked", "cancelled"])
     capture_ms = serializers.IntegerField(min_value=0)
+    silence_ms = serializers.IntegerField(min_value=0, required=False)
+    recorder_ms = serializers.IntegerField(min_value=0, required=False)
+    file_prepare_ms = serializers.IntegerField(min_value=0, required=False)
+    early_stt = serializers.BooleanField(required=False)
     stt_ms = serializers.IntegerField(min_value=0, required=False)
     provider_stt_ms = serializers.IntegerField(min_value=0, required=False)
     answer_ms = serializers.IntegerField(min_value=0, required=False)
@@ -117,7 +121,7 @@ def voice_timing(request):
 
 class VoiceTranscript(serializers.Serializer):
     model = serializers.CharField()
-    transcript = serializers.CharField()
+    transcript = serializers.CharField(allow_blank=True)
     stt_latency_ms = serializers.FloatField()
     fast_end = serializers.BooleanField(required=False)
     speech_overlap = serializers.BooleanField(required=False)
@@ -289,6 +293,8 @@ def voice_assistant(request):
 
 
 def assistant_answer(transcript):
+    if not transcript:
+        return {"answer": "", "status": "ok"}
     try:
         reply = generate_answer(transcript)
     except AssistantUnavailable:
@@ -394,6 +400,9 @@ async def stream_demo_events(events):
 
 async def assistant_events(result):
     yield sse_event("transcript", result)
+    if not result["transcript"]:
+        yield sse_event("answer", {"answer": "", "status": "ok"})
+        return
     try:
         reply = await generate_answer_async(result["transcript"])
     except AssistantUnavailable:

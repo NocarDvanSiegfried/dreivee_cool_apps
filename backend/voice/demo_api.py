@@ -18,7 +18,7 @@ from rest_framework.throttling import AnonRateThrottle
 
 from . import agenda, ai_budget, demand, earnings, final_replay, order_scoring, replay, shift_summary, work_area, zone_relocation
 from .session_access import browser_owner, owned_rides, preference_key, reject_driver_override, require_owner
-from .demo_intent import asks_shift_income, asks_shift_summary, interpret, local_intent, normalize, spoken_bid_amount
+from .demo_intent import STATUS_CHOICE, asks_shift_income, asks_shift_summary, interpret, local_intent, normalize, spoken_bid_amount
 from .demo_ride import apply_command, existing_bid_reply, initial_state, order_book
 from .driver_tools import ACTIONS
 from .llm_service import AssistantUnavailable
@@ -26,6 +26,7 @@ from .models import DemoDriverPreferences, DemoRide, FinalReplay
 from .overlap import REPEAT
 from .prepared_speech import CLIPS, clip_url, select_clip, voice_matches
 from .word_forms import spoken_route
+from .transcription import is_transcription_artifact
 from .history import reply_for_driver
 from .rag import service as rag_service
 
@@ -246,12 +247,15 @@ ORDER_VERB = re.compile(r"\b(?:бери|беру|возьми|принимай|�
                         r"(?:отмени|отклони) (?:этот |эту )?(?:заказ|поездку|заявку))\b")
 ORDER_ACTIONS = {"accept", "bid", "decline", "proactive_accept", "proactive_bid", "proactive_skip",
                  "request_cancel", "cancel_trip", "finish", "finish_direct", "confirm_finish",
-                 "earnings_configure", "clarify_bid"}
+                 "earnings_configure", "clarify_bid", "smart_enable", "smart_disable"}
 
 
 def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=True):
     ride, _ = DemoRide.objects.get_or_create(pk=context["session"], defaults={"state": initial_state()})
     replay.refresh(ride.state)
+    if transcript and is_transcription_artifact(transcript):
+        yield "answer", result(ride, "")
+        return
     if ride.state.get("replay", {}).get("started_at", 0) is None:
         yield "answer", result(ride, "Сначала запусти смену.")
         return
@@ -285,7 +289,8 @@ def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=Tru
             yield "answer", result(ride, f"Подача займёт около {pickup} мин.",
                                    log_details={"action": "info", "order_id": key})
         return
-    if transcript and agenda.matches_question(normalize(transcript)):
+    if (transcript and agenda.matches_question(normalize(transcript))
+            and not (rag_service.enabled() and rag_service.is_rag_question(transcript))):
         answer = agenda.answer_question(transcript)
         yield "answer", result(ride, answer["text"], speech=answer["tts_text"])
         return
@@ -321,8 +326,13 @@ def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=Tru
             if rag_reply is not None:
                 yield "answer", result(ride, rag_reply["text"], speech=rag_reply.get("tts_text"))
                 return
+            if agenda.matches_question(normalize(transcript)):
+                answer = agenda.answer_question(transcript)
+                yield "answer", result(ride, answer["text"], speech=answer["tts_text"])
+                return
         try:
             turn_state = {**ride.state, "district_drive": context.get("district_drive", False),
+                          "awaiting_status_choice": ride.last_reply == STATUS_CHOICE,
                           "driver_position": context.get("driver_position", work_area.DRIVER_START),
                           "enroute_order": context.get("enroute_order"),
                           "destination_zone": context.get("destination_zone"),
@@ -520,6 +530,7 @@ def proactive_recommendation(request):
             return Response(status=200 if valid else 204)
         mode = state["earnings"]
         if (ride.revision != context["revision"] or state["stage"] != "offer" or state.get("work_state")
+                or not state.get("driver_free", True)
                 or state.get("replay_ended")
                 or mode["enabled"] or mode["configuring"] or mode["offer"]):
             return Response(status=204)
@@ -562,7 +573,10 @@ def proactive_recommendation(request):
         if price == order["fare"]:
             price_phrase, question = f"Пассажир предлагает {price} {rubles}.", "Берём?"
         else:
-            price_phrase, question = f"Предлагаю {price} {rubles}.", "Отправить?"
+            fare = order["fare"]
+            fare_rubles = shift_summary.plural(fare, ("рубль", "рубля", "рублей"))
+            price_phrase = f"Пассажир предлагает {fare} {fare_rubles}."
+            question = f"Предложить {price} {rubles}?"
         advice = {"order": key, "bid": price, "order_version": version, "price_phrase": price_phrase, "answer": f"{price_phrase} {route} {question}"}
         if price_phrase in CLIPS and voice_matches():
             advice["price_audio_url"] = clip_url(price_phrase)
@@ -690,6 +704,14 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
             ride.state.pop("recommended_notice", None)
         elif cmd and cmd["action"] == "wellbeing_done":
             ride.state.pop("wellbeing_pending", None)
+        elif cmd and cmd["action"] == "read_status":
+            free = ride.state.get("smart_enabled", ride.state.get("driver_free", context.get("smart_enabled", False)))
+            free = free and not ride.state.get("work_state") and not ride.state.get("replay_ended")
+            reply = "Сейчас статус «Свободен»." if free else "Сейчас статус «Занят»."
+        elif cmd and cmd["action"] == "clarify_status":
+            reply = STATUS_CHOICE
+        elif cmd and cmd["action"] == "explain_status":
+            reply = "Скажи «Поставь статус занят» или «Поставь статус свободен»."
         elif cmd and cmd["action"] in ("shift_start", "smart_enable", "smart_disable"):
             smart_enabled = cmd["action"] != "smart_disable"
             if smart_enabled and (ride.state.get("work_state") == "ended" or ride.state.get("replay_ended")):
@@ -704,17 +726,20 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
                 reply = "Уведомления о новых заказах " + ("включены." if smart_enabled else "отключены.")
                 if cmd["action"] in ("smart_enable", "smart_disable") and transcript:
                     reply = "Статус изменён на «Свободен»." if smart_enabled else "Статус изменён на «Занят»."
+                    if cmd.get("stop_auto_replies"):
+                        apply_command(ride.state, {"action": "earnings_stop"})
+                        reply += " Автоотклики выключены."
                 if cmd["action"] == "shift_start":
                     mode = ride.state["earnings"]
                     if mode["enabled"]:
-                        reply = "Вы на линии. Откликаюсь по вашим условиям."
+                        reply = "Статус «Свободен». Откликаюсь по вашим условиям."
                     else:
                         setup = {"action": "earnings_configure"}
                         if mode["min_fare"] is not None:
                             setup["min_fare"] = mode["min_fare"]
                         orders = order_book(ride.state)
                         visible = [orders[key] for key in ride.state["visible"] if key in orders]
-                        reply = "Вы на линии. " + earnings.configure(
+                        reply = "Статус «Свободен». " + earnings.configure(
                             mode, setup, visible, context.get("driver_position", work_area.DRIVER_START),
                         )
             ride.state["driver_free"] = smart_enabled

@@ -106,7 +106,6 @@ export default function ReplayDemo({ apiOrigin, shift, finalSession, fullArchive
   const finalRequest = useRef<string | null>(null);
   const isFinal = finalSession !== undefined;
   const prepared = replay?.state.replay?.started_at === null;
-  const key = fullArchive ? `${replaySessionKey}-full-${shift}` : shift === "70736" ? replaySessionKey : `${replaySessionKey}-${shift}`;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -138,13 +137,9 @@ export default function ReplayDemo({ apiOrigin, shift, finalSession, fullArchive
           return;
         }
         if (!/^[1-9]\d*$/.test(shift)) throw new Error("Смена не найдена.");
-        let session = crypto.randomUUID().toString();
-        try {
-          session = sessionStorage.getItem(key) || session;
-          sessionStorage.setItem(key, session);
-        } catch { /* Session can still run without browser storage. */ }
-        const response = await fetch(withPreferenceProfile(url), { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-          signal: controller.signal, body: JSON.stringify({ shift_id: shift, session, manual_feed: false, defer_start: true, full_archive: fullArchive }) });
+        const response = await fetch(withPreferenceProfile(url), { method: "POST", credentials: "include",
+          headers: { "Content-Type": "application/json" }, signal: controller.signal,
+          body: JSON.stringify({ shift_id: shift, session: crypto.randomUUID(), manual_feed: false, full_archive: fullArchive }) });
         if (!response.ok) throw new Error(response.status === 404 ? "Смена не найдена." : "Не удалось открыть смену.");
         const result: ReplaySession = await response.json();
         if (!controller.signal.aborted) {
@@ -160,7 +155,7 @@ export default function ReplayDemo({ apiOrigin, shift, finalSession, fullArchive
     }
     void open();
     return () => controller.abort();
-  }, [apiOrigin, shift, finalSession, key, attempt, clock]);
+  }, [apiOrigin, shift, finalSession, fullArchive, attempt, clock]);
 
   function restart() {
     if (pending.current) return;
@@ -170,7 +165,6 @@ export default function ReplayDemo({ apiOrigin, shift, finalSession, fullArchive
       void startFinal(files);
       return;
     }
-    try { sessionStorage.removeItem(key); } catch { /* Storage may be disabled. */ }
     setLoading(true);
     setClock(createReplayClock());
     setEndedAt(undefined);
@@ -270,7 +264,7 @@ export default function ReplayDemo({ apiOrigin, shift, finalSession, fullArchive
       {uploadError && <p role="alert">{uploadError}</p>}
       {error && <div role="alert">{error} {!replay && <button type="button" className="docs-link" onClick={() => setAttempt(value => value + 1)}>Повторить</button>}</div>}
       {loading && <p role="status">Загрузка…</p>}
-      {prepared && replay && <button type="button" className="case-start" disabled={uploading}
+      {isFinal && prepared && replay && <button type="button" className="case-start" disabled={uploading}
         onClick={() => void begin(replay.session)}>Запустить смену</button>}
       {replay && <VoiceRecorder key={replay.session} apiOrigin={apiOrigin} replaySession={replay} startFree={isFinal}
         onShiftEnd={setEndedAt} replayClock={clock}

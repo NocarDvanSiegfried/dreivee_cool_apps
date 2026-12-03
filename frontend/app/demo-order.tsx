@@ -415,7 +415,7 @@ export function useDemoRide(apiOrigin: string, replaySession: ReplaySession | un
   return { stage, messages, price, order, arrival, onRide, error, draft: snapshot.draft, legStartedAt: snapshot.legStartedAt,
     clock,
     showDemand, demand: snapshot.demand, mapInstruction, tripPrompt: snapshot.trip_prompt,
-    relocation, dismissRelocation: () => setRelocation(null),
+    relocation,
     toggleDemand: () => {
       if (snapshot.replay?.shift_id && !showDemand) {
         void command({ action: "demand_forecast", period: 0 });
@@ -981,6 +981,7 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
   const [enRouteDraft, setEnRouteDraft] = useState("");
   const [enRouteError, setEnRouteError] = useState(false);
   const byZone = Boolean(ride.replay?.shift_id);
+  const [showSampleMap, setShowSampleMap] = useState(false);
   const selectedDestination = findRouteDestination(enRouteDraft, byZone);
   const enRouteTrigger = useRef<HTMLButtonElement>(null);
   const enRouteCancel = useRef<HTMLButtonElement>(null);
@@ -1137,10 +1138,15 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
         onClick={() => void changePrompt("request_cancel")}>Отменить поездку</button></header>}
       <div className="ride-map-area">
         {showDemand && !drive && !ride.onRide ? <section className={shiftStyles.workingDemand} aria-label="Карта спроса и заработка">
-          {ride.mapInstruction?.action === "demand_plan" && !isDistrict(ride.mapInstruction.district)
-            ? <ShiftPlanCard instruction={ride.mapInstruction} controls={assistant}
-                onPlan={(weekday, hour) => void ride.command({ action: "demand_plan", weekday, hour })} />
-            : byZone ? <MapSheet className={shiftStyles.districtTip} aria-label="Спрос по зонам">
+          {byZone && showSampleMap ? <DemandView mapControls={assistant} instruction={undefined}
+              onTarget={ride.rememberDistrict}
+              onPlan={() => { setShowSampleMap(false); void ride.command({ action: "demand_plan" }); }}
+              onBackToArchive={() => setShowSampleMap(false)} />
+            : ride.mapInstruction?.action === "demand_plan" && !isDistrict(ride.mapInstruction.district)
+            ? <>{byZone && <OrderMap ride={ride} />}<ShiftPlanCard instruction={ride.mapInstruction} controls={assistant}
+                onBackToDemand={byZone ? () => void ride.command({ action: "demand_forecast", period: 0 }) : undefined}
+                onPlan={(weekday, hour) => void ride.command({ action: "demand_plan", weekday, hour })} /></>
+            : byZone ? <><OrderMap ride={ride} /><MapSheet className={shiftStyles.districtTip} aria-label="Спрос по зонам">
                 <div className={shiftStyles.phoneMapTools}>{assistant}</div>
                 <h3>Спрос по зонам</h3>
                 <p role="status">{ride.mapInstruction?.plan_text}</p>
@@ -1153,7 +1159,8 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
                 </div>
                 {ride.mapInstruction?.district && <Button onClick={() => void ride.command({ action: "demand_depart" })}>Искать заказы по пути</Button>}
                 <Button variant="secondary" onClick={() => void ride.command({ action: "demand_plan" })}>Когда выйти на линию</Button>
-              </MapSheet> : <DemandView mapControls={assistant} instruction={ride.mapInstruction} onTarget={ride.rememberDistrict}
+                <Button variant="secondary" onClick={() => setShowSampleMap(true)}>Демокарта и мероприятия</Button>
+              </MapSheet></> : <DemandView mapControls={assistant} instruction={ride.mapInstruction} onTarget={ride.rememberDistrict}
                 onPlan={(weekday, hour) => void ride.command({ action: "demand_plan", weekday, hour })}
                 onDepart={district => { void ride.command({ action: "demand_depart", district }); }} />}
         </section> : <>{(!feedVisible || drive) && <OrderMap ride={ride} />}
@@ -1193,16 +1200,6 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
           refreshAfterPull(event.currentTarget.scrollTop, event.changedTouches[0]?.clientY);
           pullStart.current = null;
         } : undefined}>
-        {ride.relocation && !ride.breakDue && !assistantOpen && !panel && !smartOrder && !detailsOpen && !enRouteOpen &&
-          <section className="shift-break-reminder" aria-label="Совет Драйви после высадки">
-            <strong>{ride.relocation.title}</strong>
-            <p>{ride.relocation.detail}</p>
-            <div>
-              {ride.relocation.district && <Button onClick={() => void ride.command({ action: "demand_depart", district: ride.relocation?.district })}>Поехать</Button>}
-              {ride.relocation.zone !== undefined && <Button onClick={() => void ride.command({ action: "demand_depart", value: ride.relocation?.zone })}>Искать заказы по пути</Button>}
-              <Button variant="secondary" onClick={ride.dismissRelocation}>{ride.relocation.district ? "Остаться здесь" : "Понятно"}</Button>
-            </div>
-          </section>}
         {ride.breakDue && !assistantOpen && !panel && !smartOrder && !detailsOpen && !enRouteOpen &&
           <section className="shift-break-reminder" aria-label="Перерыв">
             <strong>Сделаем перерыв?</strong>

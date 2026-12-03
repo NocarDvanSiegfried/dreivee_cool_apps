@@ -83,10 +83,9 @@ class EarningsDemoTests(TestCase):
         self.assertEqual(self.turn(action="earnings_step")["state"]["earnings"]["offer"],
                          {"order": "market", "price": 550})
 
-    def test_shift_start_and_automatic_reply_are_separate_permissions(self):
+    def test_shift_start_asks_for_minimum_before_automatic_replies(self):
         started = self.turn("Давай начнём смену")
-        self.assertEqual(started["answer"], "Вы на линии. Слежу за заказами.")
-        self.assertIn("audio_url", started)
+        self.assertTrue(started["answer"].startswith("Статус «Свободен». От какой суммы брать заказы?"))
         self.assertTrue(started["smart_enabled"])
         self.assertFalse(started["state"]["earnings"]["enabled"])
         self.assertIsNone(self.turn(action="earnings_step")["state"]["earnings"]["offer"])

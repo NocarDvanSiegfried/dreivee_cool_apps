@@ -621,9 +621,8 @@ class ReplayTests(TestCase):
 
                 advice = advise()
                 self.assertNotIn(advice["order"], advice["answer"])
-                self.assertEqual(advice["answer"], "Предлагаю 600 рублей. Из зоны 21 в зону 28. Отправить?")
-                self.assertEqual(advice["price_phrase"], "Предлагаю 600 рублей.")
-                self.assertRegex(advice["price_audio_url"], r"^/voice/[0-9a-f]{24}\.mp3$")
+                self.assertEqual(advice["answer"], "Пассажир предлагает 525 рублей. Из зоны 21 в зону 28. Предложить 600 рублей?")
+                self.assertEqual(advice["price_phrase"], "Пассажир предлагает 525 рублей.")
                 claim = advise(candidate=advice["order"], bid=advice["bid"])["claim"]
                 stale = confirm(str(uuid4()))
                 self.assertEqual(stale["answer"], "Этот заказ уже недоступен.")
@@ -950,6 +949,21 @@ class ReplayTests(TestCase):
                 busy = self.client.post("/api/voice/answer/", {"demo": demo, "transcript": "Я занят"},
                                         content_type="application/json").json()
                 self.assertFalse(busy["smart_enabled"])
+
+                url = f"/api/demo/replay/{opened['session']}/"
+                for transcript, expected in (
+                    ("Можешь поменять статус на свободен?", True),
+                    ("Нет, статус поменения на занят.", False),
+                    ("Можешь поменять статус на свободе.", True),
+                    ("Поменяй мне статус на «Занят».", False),
+                ):
+                    with self.subTest(transcript=transcript):
+                        before = self.client.get(url).json()["state"]
+                        demo.update(revision=before["revision"], request_id=str(uuid4()))
+                        response = self.client.post("/api/voice/answer/", {"demo": demo, "transcript": transcript},
+                                                    content_type="application/json").json()
+                        self.assertEqual(response["smart_enabled"], expected)
+                        self.assertEqual(self.client.get(url).json()["state"]["smart_enabled"], expected)
 
     def test_daily_events_question_in_main_demo_and_csv_shift(self):
         from voice.demo_api import run_demo

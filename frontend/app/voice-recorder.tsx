@@ -79,6 +79,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   const [introduced, setIntroduced] = useState(false);
   const [choosingMode, setChoosingMode] = useState(false);
   const [voiceAdvice, setVoiceAdvice] = useState(false);
+  const [proactiveSuppressed, setProactiveSuppressed] = useState(false);
   const [noisyCabin, setNoisyCabin] = useState(false);
   const [bargeIn, setBargeIn] = useState(true);
   const [driverVoice, setDriverVoice] = useState<string | null>(null);
@@ -102,6 +103,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     return () => { window.removeEventListener("storage", syncProfile); voiceCheck.current?.abort(); };
   }, []);
   const microphoneCommand = useEffectEvent((text: string, verified: boolean) => {
+    if (/^\s*продолжение следует[.!…\s]*$/iu.test(text)) return undefined;
     if (driverVoice) return verified ? addressedCommand(text) ?? text : undefined;
     return noisyCabin ? addressedCommand(text) : text;
   });
@@ -176,8 +178,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   useEffect(() => {
     if (listening) void fetch(apiOrigin + "/api/voice/warmup/", { method: "POST" }).catch(() => {});
   }, [apiOrigin, listening]);
-  const [waitingForEarly, setWaitingForEarly] = useState(false);
-  const transcribing = isPending || waitingForEarly;
+  const transcribing = isPending;
   const processing = checkingVoice || transcribing || endingConversation ||
     conversation.turns.some(turn => turn.reply === undefined);
   const mode = ride.earnings;
@@ -190,19 +191,10 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   function setSmartStatus(enabled: boolean,
     state?: { work_state?: Ride["workState"]; stage: Ride["stage"] }, answer?: string) {
     const workState = state?.work_state;
-    const stage = state?.stage ?? ride.stage;
-    const canAsk = listening && free && !enabled && !workState && !mode?.offer &&
-      (stage === "offer" || stage === "completed");
     setFree(enabled);
-    if (enabled) setVoiceAdvice(true);
     setStatusToast(workState ? (workState === "paused" ? "Смена на паузе" : "Смена завершена") :
       answer ?? (enabled ? "Уведомления о новых заказах включены" : "Уведомления о новых заказах отключены"));
-    if (canAsk) {
-      setChoosingMode(false);
-      setShiftChoice("queued");
-    } else if (enabled || workState) {
-      setShiftChoice(null);
-    }
+    setShiftChoice(null);
   }
   async function changeWorkStatus(action: "smart_enable" | "smart_disable" | "shift_pause" | "break_later") {
     setStatusPending(true);
@@ -357,7 +349,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     return conversation.send(text, claim ? context.then(value => ({ ...value, advice_claim: claim })) : context, timing, cautious);
   }
   const waitForInput = speaking ? !bargeIn : processing || preparingAdvice;
-  const input = useVoiceInput(listening && (bargeIn || !mobilePlayback), waitForInput, workspace, async (audio, speechEnd, source, sentManually, early, interruption) => {
+  const input = useVoiceInput(listening && (bargeIn || !mobilePlayback), waitForInput, workspace, async (audio, speechEnd, source, sentManually, early, interruption, capture) => {
     const epochOffset = ride.clock.epochOffset();
     const id = session.current;
     const spoken = lastAudibleOrder.current;
@@ -416,11 +408,11 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
       voiceCheck.current = controller;
       setSpeakerHint("");
       setCheckingVoice(true);
-      const timing = startVoiceTiming(apiOrigin, speechEnd, source, undefined, epochOffset);
+      const timing = startVoiceTiming(apiOrigin, speechEnd, source, undefined, epochOffset, capture);
       try {
         const result = await checkRecording(apiOrigin, audio, driverVoice, AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]));
         if (controller.signal.aborted || session.current !== id) return timing.finish("cancelled");
-        if (result.decision === "matched" && result.transcript) {
+        if (result.decision === "matched" && result.transcript !== undefined) {
           timing.recognized(result.stt_latency_ms ?? 0);
           void dispatch(result.transcript, timing, true, result.speech_overlap);
         } else if (result.speech_overlap) {
@@ -442,19 +434,13 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
       return;
     }
     if (early) {
-      setWaitingForEarly(true);
-      const result = await early;
-      setWaitingForEarly(false);
-      if (id !== session.current) return;
-      if (result) {
-        if (uploadError) reset();
-        const timing = startVoiceTiming(apiOrigin, speechEnd, source, result.upload, epochOffset);
-        timing.recognized(result.reply.stt_latency_ms, result.received);
-        void dispatch(result.reply.transcript, timing, false, result.reply.speech_overlap);
-        return;
-      }
+      if (uploadError) reset();
+      const timing = startVoiceTiming(apiOrigin, speechEnd, source, early.upload, epochOffset, capture);
+      timing.recognized(early.reply.stt_latency_ms, early.received);
+      void dispatch(early.reply.transcript, timing, false, early.reply.speech_overlap);
+      return;
     }
-    const timing = startVoiceTiming(apiOrigin, speechEnd, source, undefined, epochOffset);
+    const timing = startVoiceTiming(apiOrigin, speechEnd, source, undefined, epochOffset, capture);
     void mutateAsync({ audio, recordingId: sentManually ? crypto.randomUUID() : undefined }).then(result => {
       timing.recognized(result.stt_latency_ms);
       void dispatch(result.transcript, timing, false, result.speech_overlap);
@@ -506,7 +492,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   const proactivePending = useRef(false);
   const spokenRelocation = useRef<Ride["relocation"]>(null);
   const spokenBreak = useRef(false);
-  const canReadAdvice = useEffectEvent(() => Boolean((voiceAdvice || listening) &&
+  const canReadAdvice = useEffectEvent(() => Boolean(free && !proactiveSuppressed && (voiceAdvice || listening) &&
     !driverDrawerOpen && !processing && !speaking && !shiftChoice && !choosingMode && !statusPending &&
     !enrollingVoice && !input.capturingSpeech.current && !document.hidden &&
     !workspace.current?.querySelector('[role="dialog"]') &&
@@ -540,8 +526,8 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     const timer = window.setInterval(() => void readShiftAdvice(), 350);
     return () => window.clearInterval(timer);
   }, [ride.breakDue, ride.stage, ride.relocation, voiceAdvice, listening, mode?.offer]);
-  const canUseMicrophone = listening || !active && !assistantOpen;
-  const betweenConversations = (competition && canUseMicrophone || voiceAdvice && (!active || (free && listening && compactVoice)) && !assistantOpen) && !driverDrawerOpen && !processing &&
+  const canUseMicrophone = listening;
+  const betweenConversations = free && !proactiveSuppressed && (competition && canUseMicrophone || voiceAdvice && (!active || (listening && compactVoice)) && !assistantOpen) && !driverDrawerOpen && !processing &&
     !choosingMode && !shiftChoice && !statusPending && !ride.workState &&
     !mode?.enabled && !mode?.configuring && !mode?.offer && ride.stage === "offer" &&
     !ride.replayEnded && ride.visibleOrders.length > 0;
@@ -631,6 +617,8 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
       awaitingRouteDestination.current = false;
       adviceReply.current = null;
       setCompactVoice(false);
+      setVoiceAdvice(false);
+      setProactiveSuppressed(true);
       setChoosingMode(false);
       setShiftChoice(null);
       session.current++;
@@ -642,6 +630,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
       setError("");
     }
     if (view === "chat" && next === "voice") {
+      setProactiveSuppressed(false);
       session.current++;
       prepare();
       setMuted(false);
