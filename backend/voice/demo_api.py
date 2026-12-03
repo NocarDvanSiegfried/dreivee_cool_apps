@@ -32,7 +32,7 @@ from .rag import service as rag_service
 
 
 class DemoContext(serializers.Serializer):
-    spoken_order = serializers.RegexField(r"^[0-9]+$", max_length=24, required=False)
+    spoken_order = serializers.RegexField(r"^(?:market|theatre|[0-9]+)$", max_length=24, required=False)
     spoken_order_version = serializers.RegexField(r"^[0-9a-f]{24}$", required=False)
     displayed_order_versions = serializers.DictField(
         child=serializers.RegexField(r"^[0-9a-f]{24}$"), required=False,
@@ -358,14 +358,14 @@ def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=Tru
         cmd = {"action": "finish", "order": ride.state["order"]}
     elif transcript and cmd and cmd["action"] == "confirm_finish" and ride.state.get("trip_prompt") == "finish":
         cmd = {"action": "finish", "order": ride.state["order"]}
-    if (transcript and cmd and ride.state.get("replay", {}).get("competition")
+    if (transcript and cmd and not cmd.get("expected_fare")
             and cmd["action"] in ("bid", "accept", "decline") and not cmd.get("order")
             and ride.state["stage"] == "offer"):
         key, version = context.get("spoken_order"), context.get("spoken_order_version")
         if key and version:
             cmd = {**cmd, "order": key}
             context = {**context, "order_version": version}
-        elif not context.get("advice_claim"):
+        elif ride.state.get("replay", {}).get("competition") and not context.get("advice_claim"):
             yield "answer", commit_demo(ride, context, None, "Назови номер заказа или попроси рекомендацию.", None, transcript)
             return
     notice = ride.state.get("recommended_notice")
@@ -487,11 +487,36 @@ def pending_proactive_is_current(state, pending, origin, destination_zone=None):
         state, pending["order"])
 
 
+PROACTIVE_DELIVERY_TIMEOUT = 8
+
+def restore_unheard_proactive(state, pending):
+    key = pending["order"]
+    state.pop("proactive_offer", None)
+    for field, saved in (("proactive_seen", "previous_seen"), ("proactive_seen_terms", "previous_terms")):
+        history = state.get(field, {})
+        if isinstance(history, dict):
+            if pending.get(saved) is not None:
+                history[key] = pending[saved]
+            else:
+                history.pop(key, None)
+        elif key in history:
+            history.remove(key)
+
+
+def proactive_price_signature(state, key, *, notice):
+    order = order_book(state)[key]
+    if notice:
+        order = order_scoring.notification_order(order)
+    return [order.get(field) for field in ("fare", "pickup_minutes", "trip_minutes", "suggested_fare")]
+
+
 class ProactiveRequest(DemoContext):
     candidate_deadline = serializers.IntegerField(required=False, allow_null=True)
     candidate = serializers.CharField(max_length=24, required=False)
     bid = serializers.IntegerField(min_value=1, required=False)
     release = serializers.UUIDField(required=False)
+    await_delivery = serializers.BooleanField(required=False)
+    audio_started = serializers.UUIDField(required=False)
     order_version = serializers.RegexField(r"^[0-9a-f]{24}$", required=False)
     validate_only = serializers.BooleanField(required=False)
 
@@ -511,16 +536,21 @@ def proactive_recommendation(request):
             return Response(status=204)
         state = ride.state
         pending = state.get("proactive_offer")
-        if "release" in context:
-            if pending and pending["claim"] == str(context["release"]):
-                state.pop("proactive_offer")
-                seen = state.get("proactive_seen", [])
-                if isinstance(seen, dict):
-                    seen.pop(pending["order"], None)
-                elif pending["order"] in seen:
-                    seen.remove(pending["order"])
+        if "audio_started" in context:
+            if pending and pending["claim"] == str(context["audio_started"]) and "delivery_expires_at" in pending:
+                pending.pop("delivery_expires_at")
+                pending["delivered"] = True
                 ride.save(update_fields=["state"])
             return Response(status=204)
+        if "release" in context:
+            if pending and pending["claim"] == str(context["release"]) and not pending.get("delivered"):
+                restore_unheard_proactive(state, pending)
+                ride.save(update_fields=["state"])
+            return Response(status=204)
+        if pending and pending.get("delivery_expires_at", float("inf")) <= time.time():
+            restore_unheard_proactive(state, pending)
+            ride.save(update_fields=["state"])
+            pending = None
         replay.refresh(state)
         if context.get("validate_only"):
             key = context.get("candidate")
@@ -530,8 +560,8 @@ def proactive_recommendation(request):
             return Response(status=200 if valid else 204)
         mode = state["earnings"]
         if (ride.revision != context["revision"] or state["stage"] != "offer" or state.get("work_state")
-                or not state.get("driver_free", True)
-                or state.get("replay_ended")
+                or not state.get("driver_free", True) or state.get("replay_ended")
+                or state.get("pending") or state.get("draft")
                 or mode["enabled"] or mode["configuring"] or mode["offer"]):
             return Response(status=204)
         if context.get("district_drive") and not context.get("enroute_order"):
@@ -546,8 +576,18 @@ def proactive_recommendation(request):
         occurrences = {key: replay.order_occurrences(orders[key]) if final else {"order"} for key in state["visible"]}
         ids = order_scoring.available_order_ids(state, context.get("enroute_order"))
         channels = (True, False) if context.get("smart_enabled", True) and state.get("driver_free", True) else (False,)
-        options = [(key, terms) for key in ids if not occurrences[key].intersection(seen.get(key, ()))
-                   for notice in channels if (terms := proactive_terms(state, key, origin, destination_zone, notice=notice))]
+        seen_terms = state.get("proactive_seen_terms", {})
+        options = []
+        for key in ids:
+            same_appearance = occurrences[key].intersection(seen.get(key, ()))
+            for notice in channels:
+                source = "notice" if notice else "feed"
+                previous = seen_terms.get(key)
+                if same_appearance and (not previous or previous["source"] != source or
+                        previous["terms"] == proactive_price_signature(state, key, notice=notice)):
+                    continue
+                if terms := proactive_terms(state, key, origin, destination_zone, notice=notice):
+                    options.append((key, terms))
         if not options:
             return Response(status=204)
         key, ((_, price), deadline) = max(options, key=lambda option: (option[1][1] is not None, option[1][0][0]))
@@ -562,10 +602,17 @@ def proactive_recommendation(request):
                     context.get("order_version", version) != version):
                 return Response(status=204)
             claim = str(context["request_id"])
-            state["proactive_offer"] = {"order": key, "bid": price, "deadline": deadline, "claim": claim,
-                                        "order_version": version}
+            state["proactive_offer"] = {
+                "order": key, "bid": price, "deadline": deadline, "claim": claim, "order_version": version,
+                "previous_seen": seen.get(key), "previous_terms": seen_terms.get(key),
+            }
+            if context.get("await_delivery"):
+                state["proactive_offer"]["delivery_expires_at"] = time.time() + PROACTIVE_DELIVERY_TIMEOUT
             seen[key] = sorted(occurrences[key])
             state["proactive_seen"] = seen
+            seen_terms[key] = {"source": "notice" if deadline is not None else "feed",
+                               "terms": proactive_price_signature(state, key, notice=deadline is not None)}
+            state["proactive_seen_terms"] = seen_terms
             ride.save(update_fields=["state"])
             return Response({"claim": claim})
         rubles = shift_summary.plural(price, ("рубль", "рубля", "рублей"))
@@ -819,6 +866,8 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
         elif cmd:
             previous_stage = ride.state["stage"]
             previous_order = ride.state.get("order")
+            if previous_stage == "completed" and cmd["action"] in ("rate", "skip_rating"):
+                cmd = {**cmd, "order": previous_order}
             before = set(ride.state["visible"])
             mode = ride.state["earnings"]
             previous_preferences = {key: mode.get(key) for key in earnings.PREFERENCE_FIELDS}

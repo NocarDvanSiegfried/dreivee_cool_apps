@@ -167,7 +167,7 @@ class AIRequestBudgetTests(TransactionTestCase):
         self.assertEqual(sent, ["POST"])
         self.assertEqual(run.attempts, {"llm": 1})
 
-    @patch.dict("os.environ", {"DEEPSEEK_API_KEY": "mock", "DEEPSEEK_MODEL": "deepseek-flash"})
+    @patch.dict("os.environ", {"LLM_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "mock", "DEEPSEEK_MODEL": "deepseek-flash"})
     def test_deepseek_client_consumes_llm_quota_before_dispatch(self):
         run = self.opened(1)
         sent = []
@@ -191,7 +191,8 @@ class AIRequestBudgetTests(TransactionTestCase):
                     llm_service.generate_answer("mock")
                 self.assertIsInstance(error.exception.__cause__.__cause__, BudgetDenied)
             finally:
-                llm_service._client.close()
+                if llm_service._client is not None:
+                    llm_service._client.close()
         run.refresh_from_db()
         self.assertEqual(sent, ["api.deepseek.com"])
         self.assertEqual((run.used, run.attempts), (1, {"llm": 1}))

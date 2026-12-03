@@ -14,7 +14,7 @@ const stamp = seconds => new Date(Date.UTC(2025, 11, 1, 23, 59, 57, seconds * 10
 
 async function openShift(page, frames, notices = []) {
   const files = {
-    zone_distances: readFileSync(join(__dirname, "../../data/zone_distances.csv"), "utf8").trimEnd().split(/\r?\n/),
+    zone_distances: readFileSync(join(__dirname, "../../qa/dataset-acceptance/stage-08-02/fixture/final_shift/zone_distances.csv"), "utf8").trimEnd().split(/\r?\n/),
     feed_snapshots: ["ts,order_ids,pickup_m", ...frames.map(([at, ids, distance]) => [stamp(at), ids, distance].join(","))],
     smart_notifications: ["sent_ts,order_id,pickup_m,price", ...notices.map(([at, id, meters, fare]) =>
       [stamp(at), id, meters, fare].join(","))],

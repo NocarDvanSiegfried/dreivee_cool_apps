@@ -7,11 +7,10 @@ from io import TextIOWrapper
 
 from rest_framework.exceptions import ValidationError
 
-from .replay import instant, replay_order
+from .replay import NOTIFICATION_LIFETIME, instant, replay_order
 
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-COMPETITION_SECONDS = 600
 LOCAL_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?")
 
 
@@ -108,9 +107,13 @@ def import_fragment(files):
     if not frames:
         raise ValidationError("В feed_snapshots.csv нужен хотя бы один снимок ленты.")
     start = min(frames[0][0], notices[0][0]) if notices else frames[0][0]
-    end = start + timedelta(seconds=COMPETITION_SECONDS)
-    if frames[-1][0] > end or (notices and notices[-1][0] > end):
-        raise ValidationError("Загрузите фрагмент продолжительностью до 10 минут.")
+    # An empty trailing frame closes the feed. A populated final frame and
+    # outgoing notifications retain their normal availability window.
+    frame_time, frame_orders, _ = frames[-1]
+    lifetime = timedelta(seconds=NOTIFICATION_LIFETIME)
+    end = max(start + timedelta(seconds=1), frame_time + lifetime if frame_orders else frame_time)
+    if notices:
+        end = max(end, notices[-1][0] + lifetime)
     ids = {key for _, entries, _ in frames for key, _ in entries}
     ids.update(key for _, key, _, _ in notices)
 

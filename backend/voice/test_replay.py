@@ -44,6 +44,7 @@ def write_replay_files(folder):
             "2025-12-01 07:00:22,,\n"
             "2025-12-01 07:00:23,101,500\n"
             "2025-12-01 07:01:00,103,600\n"
+            "2025-12-01 07:10:00,,\n"
         ),
         "smart_notifications.csv": (
             "sent_ts,order_id,pickup_m,price\n"
@@ -145,6 +146,34 @@ class ReplayTests(TestCase):
                 self.assertEqual(states[1]["replay_ended"], offset == 600)
             self.assertTrue(states[1]["earnings"]["city_only"])
 
+    def test_import_duration_follows_telemetry_and_preserves_last_notification(self):
+        with TemporaryDirectory() as folder, patch("voice.demo_api.time.time", return_value=10000) as clock:
+            write_replay_files(folder)
+            root = Path(folder)
+            for finish, end, seconds in (("07:01:45", "07:01:45", 105), ("07:12:30", "07:12:45", 765)):
+                with self.subTest(finish=finish):
+                    clock.return_value = 10000
+                    feed = root / "feed_snapshots.csv"
+                    feed.write_text("ts,order_ids,pickup_m\n2025-12-01 07:00:00,101,500\n"
+                                    f"2025-12-01 {finish},,\n", encoding="utf-8")
+                    notices = root / "smart_notifications.csv"
+                    notice = "2025-12-01 07:12:30,102,100,525\n" if seconds > 600 else ""
+                    notices.write_text("sent_ts,order_id,pickup_m,price\n" + notice, encoding="utf-8")
+                    response = self.client.post("/api/demo/replay/final/", {
+                        file.stem: SimpleUploadedFile(file.name, file.read_bytes())
+                        for file in root.glob("*.csv")
+                    })
+                    self.assertEqual(response.status_code, 201, response.content)
+                    state = response.json()
+                    self.assertEqual(state["state"]["replay"]["end"], f"2025-12-01 {end}")
+                    url = f"/api/demo/replay/{state['session']}/"
+                    clock.return_value = 10000 + seconds - 0.001
+                    snapshot = self.client.get(url).json()["state"]
+                    self.assertFalse(snapshot["replay_ended"])
+                    if notice:
+                        self.assertIn("102", snapshot["notification_ids"])
+                    clock.return_value = 10000 + seconds
+                    self.assertTrue(self.client.get(url).json()["state"]["replay_ended"])
     def test_competition_restart_is_forbidden_after_two_minutes(self):
         with TemporaryDirectory() as folder, patch("voice.demo_api.time.time", return_value=10000) as clock:
             write_replay_files(folder)
