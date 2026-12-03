@@ -542,7 +542,7 @@ def proactive_recommendation(request):
             return Response(status=200 if valid else 204)
         mode = state["earnings"]
         if (ride.revision != context["revision"] or state["stage"] != "offer" or state.get("work_state")
-                or state.get("replay_ended")
+                or state.get("replay_ended") or state.get("pending") or state.get("draft")
                 or mode["enabled"] or mode["configuring"] or mode["offer"]):
             return Response(status=204)
         if context.get("district_drive") and not context.get("enroute_order"):
@@ -815,6 +815,8 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
         elif cmd:
             previous_stage = ride.state["stage"]
             previous_order = ride.state.get("order")
+            if previous_stage == "completed" and cmd["action"] in ("rate", "skip_rating"):
+                cmd = {**cmd, "order": previous_order}
             before = set(ride.state["visible"])
             mode = ride.state["earnings"]
             previous_preferences = {key: mode.get(key) for key in earnings.PREFERENCE_FIELDS}

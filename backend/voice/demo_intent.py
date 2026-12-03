@@ -268,6 +268,8 @@ def local_intent(text, state):
                 return {**state["pending"], "order": reply_order[1]}
         if CLOSE_DIALOG.fullmatch(request):
             return {"action": "conversation_end"}
+        if stage == "trip" and request == "мы на месте" and "?" not in text:
+            return {"action": "finish"}
         if request in ARRIVAL:
             if stage == "pickup" and "?" not in text:
                 return {"action": "arrive"}
@@ -486,6 +488,8 @@ def prepare_recommendation(text, state, *, use_model, request_id, streaming=Fals
 def interpret(text, state, history, streaming, request_id):
     phrase = normalize(text)
     request = REQUEST_PREFIX.sub("", phrase)
+    if request in {"спасибо", "большое спасибо", "спасибо тебе", "благодарю"}:
+        return None, {"text": "Пожалуйста.", "tts_text": "Пожалуйста."}
     if request == "сколько осталось до завершения поездки":
         reply = "Оставшееся время поездки сейчас недоступно."
         return None, {"text": reply, "tts_text": reply}

@@ -106,6 +106,8 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     return noisyCabin ? addressedCommand(text) : text;
   });
   const adviceReply = useRef<string | null>(null);
+  const driverTurn = useRef(0);
+  const [dialogueQuiet, setDialogueQuiet] = useState(false);
   const lastAudibleOrder = useRef<{ spoken_order: string; spoken_order_version: string } | undefined>(undefined);
   const [shiftChoice, setShiftChoice] = useState<"queued" | "asking" | null>(null);
   const [free, setFree] = useState(() => !replaySession?.state.work_state && !replaySession?.state.replay_ended &&
@@ -320,6 +322,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     )}
   </button>;
   async function sendDriverReply(text: string, context = ride.context(), timing?: VoiceTiming, cautious = false) {
+    driverTurn.current++;
     const command = text.toLowerCase().trim().replace(/[.!?]+$/u, "");
     const cancelRoute = /^(?:отмени|выключи|отключи|сними|останови) (?:поиск |фильтр )?(?:заказов|заказы) по пути$/u.test(command);
     const routeRequest = /^(?:найди|найти|ищи|покажи|включи поиск) заказы по пути(?:\s+(.+))?$/u.exec(command);
@@ -358,6 +361,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   }
   const waitForInput = speaking ? !bargeIn : processing || preparingAdvice;
   const input = useVoiceInput(listening && (bargeIn || !mobilePlayback), waitForInput, workspace, async (audio, speechEnd, source, sentManually, early, interruption) => {
+    driverTurn.current++;
     const epochOffset = ride.clock.epochOffset();
     const id = session.current;
     const spoken = lastAudibleOrder.current;
@@ -506,7 +510,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   const proactivePending = useRef(false);
   const spokenRelocation = useRef<Ride["relocation"]>(null);
   const spokenBreak = useRef(false);
-  const canReadAdvice = useEffectEvent(() => Boolean((voiceAdvice || listening) &&
+  const canReadAdvice = useEffectEvent(() => Boolean(!dialogueQuiet && (voiceAdvice || listening) &&
     !driverDrawerOpen && !processing && !speaking && !shiftChoice && !choosingMode && !statusPending &&
     !enrollingVoice && !input.capturingSpeech.current && !document.hidden &&
     !workspace.current?.querySelector('[role="dialog"]') &&
@@ -541,13 +545,13 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     return () => window.clearInterval(timer);
   }, [ride.breakDue, ride.stage, ride.relocation, voiceAdvice, listening, mode?.offer]);
   const canUseMicrophone = listening || !active && !assistantOpen;
-  const betweenConversations = (competition && canUseMicrophone || voiceAdvice && (!active || (free && listening && compactVoice)) && !assistantOpen) && !driverDrawerOpen && !processing &&
+  const betweenConversations = !dialogueQuiet && (competition && canUseMicrophone || voiceAdvice && (!active || (free && listening && compactVoice)) && !assistantOpen) && !driverDrawerOpen && !processing &&
     !choosingMode && !shiftChoice && !statusPending && !ride.workState &&
     !mode?.enabled && !mode?.configuring && !mode?.offer && ride.stage === "offer" &&
     !ride.replayEnded && ride.visibleOrders.length > 0;
   const canSuggest = betweenConversations && !speaking;
-  const stillQuiet = useEffectEvent(() => canSuggest && !document.hidden && !input.capturingSpeech.current);
-  const canAwaitReply = useEffectEvent(() => betweenConversations && !document.hidden);
+  const stillQuiet = useEffectEvent(() => canSuggest && !awaitingRouteDestination.current && !document.hidden && !input.capturingSpeech.current);
+  const canAwaitReply = useEffectEvent(() => betweenConversations && !awaitingRouteDestination.current && !document.hidden);
   const orderStillVisible = useEffectEvent((id: string, deadline?: number) => {
     if (deadline != null) return ride.clock.now() < deadline &&
       ride.visibleOrders.some(item => item.id === id && item.noticeDeadline === deadline);
@@ -559,6 +563,8 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
           (ride.relocation && spokenRelocation.current !== ride.relocation)))) return;
     proactivePending.current = true;
     const voiceSession = session.current;
+    const turn = driverTurn.current;
+    const isCurrent = () => voiceSession === session.current && turn === driverTurn.current;
     const request = async (extra: Record<string, string | number | boolean | null> = {}, signal?: AbortSignal) =>
       fetch(`${apiOrigin}/api/demo/recommendation/`, {
         method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
@@ -567,26 +573,26 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     let claim: string | undefined;
     try {
       const response = await request({}, AbortSignal.timeout(3500));
-      if (response.status !== 200 || voiceSession !== session.current || !stillQuiet()) return;
+      if (response.status !== 200 || !isCurrent() || !stillQuiet()) return;
       const advice: { order: string; bid: number; answer: string; price_phrase?: string; price_audio_url?: string; deadline?: number; order_version?: string } = await response.json();
-      if (voiceSession !== session.current || !stillQuiet()) return;
+      if (!isCurrent() || !stillQuiet()) return;
       const log = createLogEntry(crypto.randomUUID(), undefined,
         { action: "recommend", order_id: advice.order, bid: advice.bid, source: recommendationSource(advice.deadline) }, ride.clock.epochOffset());
       const first = advice.price_phrase || advice.answer;
       const tail = advice.answer.slice(first.length).trim();
       const started = await play(first, tail ? Promise.resolve(tail) : undefined, undefined, advice.price_audio_url, 8000, log, async signal => {
-        if (claim) return voiceSession === session.current && canAwaitReply() && orderStillVisible(advice.order, advice.deadline);
-        if (voiceSession !== session.current || !stillQuiet()) return false;
+        if (claim) return isCurrent() && canAwaitReply() && orderStillVisible(advice.order, advice.deadline);
+        if (!isCurrent() || !stillQuiet()) return false;
         claim = crypto.randomUUID();
         const checked = await request({ candidate: advice.order, bid: advice.bid, candidate_deadline: advice.deadline ?? null, request_id: claim, await_delivery: true,
           ...(advice.order_version && { order_version: advice.order_version }) }, signal);
         if (checked.status !== 200) return false;
-        return voiceSession === session.current && stillQuiet() && (advice.deadline == null || ride.clock.now() < advice.deadline);
+        return isCurrent() && stillQuiet() && (advice.deadline == null || ride.clock.now() < advice.deadline);
       }, () => {
         if (advice.order_version) rememberOrder(advice.order, advice.order_version);
         if (claim) void request({ audio_started: claim }, AbortSignal.timeout(3500)).catch(() => {});
       });
-      if (started && claim && voiceSession === session.current && canAwaitReply()) {
+      if (started && claim && isCurrent() && canAwaitReply()) {
         conversation.announce(advice.answer);
         adviceReply.current = claim;
         setMuted(false);
@@ -643,6 +649,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
       setError("");
     }
     if (view === "chat" && next === "voice") {
+      setDialogueQuiet(false);
       session.current++;
       prepare();
       setMuted(false);
@@ -683,6 +690,8 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   }
 
   async function finishVoiceConversation(timing?: VoiceTiming) {
+    driverTurn.current++;
+    setDialogueQuiet(true);
     const id = session.current;
     setEndingConversation(true);
     timing?.answerReady();
@@ -822,6 +831,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
                     <input type="checkbox" checked={voiceAdvice} onChange={event => {
                       const enabled = event.target.checked;
                       setVoiceAdvice(enabled);
+                      if (enabled) setDialogueQuiet(false);
                       if (!active) {
                         session.current++;
                         if (enabled) prepare(); else stop();
