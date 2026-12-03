@@ -1158,7 +1158,13 @@ test("district drive uses the full smart notice while busy and continues after a
   await notice.locator(".demo-order-sheet-map").waitFor();
   await notice.getByRole("button", { name: "Голосовой помощник" }).waitFor();
   assert.equal(await notice.locator(".demo-order-countdown").count(), 1);
-  assert.equal(await notice.getByRole("group", { name: "Предложить свою цену" }).getByRole("button").count(), 3);
+  const accept = notice.getByRole("button", { name: /^Принять за/ });
+  const passengerFare = Number((await accept.innerText()).match(/\d+/)[0]);
+  const fareOptions = notice.getByRole("group", { name: "Предложить свою цену" });
+  assert.equal(await fareOptions.getByRole("button", { name: "Ввести свою сумму" }).count(), 1);
+  for (const label of await fareOptions.getByRole("button", { name: /^\d+ ₽$/ }).allTextContents()) {
+    assert.ok(parseInt(label, 10) > passengerFare);
+  }
   await notice.getByRole("button", { name: "Пропустить" }).click();
   await notice.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Отменить маршрут" }).waitFor();

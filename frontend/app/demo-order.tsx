@@ -833,7 +833,7 @@ function OfferCard({ item, ride, sheetContainer, smart = false, smartVoice, open
   }, [choosingFare, deadline, ride.clock, smart]);
   const amount = Number(fareInput);
   const limit = item.counterLimit ?? 100000;
-  const validFare = Number.isSafeInteger(amount) && amount > 0 && amount <= limit;
+  const validFare = Number.isSafeInteger(amount) && amount >= item.fare && amount <= limit;
   function openFare() {
     if (!canRespond()) return;
     setFareInput(null);
@@ -853,10 +853,9 @@ function OfferCard({ item, ride, sheetContainer, smart = false, smartVoice, open
   if (dialogContainer && choosingFare && !waitingForPassenger) {
     const first = item.suggestedFare > item.fare ? item.suggestedFare : Math.ceil(item.fare * 1.1 / 10) * 10;
     const step = Math.max(10, Math.round(item.fare / 100) * 10);
-    const prices = [...new Set([
-      Math.min(item.fare - step, limit),
-      limit > item.fare ? Math.min(first, limit) : Math.min(item.fare - 2 * step, limit - step),
-    ])].filter(price => price > 0).sort((a, b) => a - b);
+    const upperPrice = Math.floor(Math.min(first + step, limit) / 10) * 10;
+    const lowerPrice = Math.min(Math.floor(first / 10) * 10, upperPrice - 10);
+    const prices = [lowerPrice, upperPrice].filter(price => price > item.fare);
     const closeSheet = () => {
       if (sendingFare || closing) return;
       setClosing(true);
@@ -907,7 +906,7 @@ function OfferCard({ item, ride, sheetContainer, smart = false, smartVoice, open
             onChange={event => setFareInput(event.target.value.replace(/\D/g, ""))} />
           <span aria-hidden="true">₽</span>
         </label>
-        <small>До {limit} ₽</small>
+        <small>От {item.fare} до {limit} ₽</small>
         {fareInput === "" ? (
           <Button type="button" variant="secondary" disabled={sendingFare} onClick={closeSheet}>Закрыть</Button>
         ) : (

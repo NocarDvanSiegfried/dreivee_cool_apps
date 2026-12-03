@@ -289,10 +289,10 @@ class HarnessTests(TestCase):
             self.assertIn(pickup, result["answer"])
             self.assertEqual(result["log_details"], {"action": "recommend", "order_id": order, "bid": bid})
             self.context.update(revision=result["state"]["revision"], request_id=uuid4())
-        result = run_demo(self.context, transcript="Ставь 500")
-        self.assertEqual(result["log_details"], {"action": "info", "order_id": "theatre", "bid": 500})
+        result = run_demo(self.context, transcript="Ставь 620")
+        self.assertEqual(result["log_details"], {"action": "info", "order_id": "theatre", "bid": 620})
         state = result["state"]
-        self.assertEqual((state["order"], state["price"]), ("theatre", 500))
+        self.assertEqual((state["order"], state["price"]), ("theatre", 620))
         openai.assert_not_called()
 
     def test_complex_recommendation_sends_filtered_orders_and_conditions_once(self, openai):
@@ -408,12 +408,12 @@ class HarnessTests(TestCase):
         openai.assert_not_called()
 
     def test_combined_bid_clarifies_order_without_calling_model(self, openai):
-        first = run_demo(self.context, transcript="Возми заказ и поставь пятьсот рублей")
+        first = run_demo(self.context, transcript="Возми заказ и поставь шестьсот двадцать рублей")
         self.assertIn("Какой заказ", first["answer"])
         self.assertEqual(first["state"]["stage"], "offer")
         self.context.update(revision=first["state"]["revision"], request_id=uuid4())
         bid = run_demo(self.context, transcript="У театра")
-        self.assertEqual((bid["state"]["order"], bid["state"]["price"]), ("theatre", 500))
+        self.assertEqual((bid["state"]["order"], bid["state"]["price"]), ("theatre", 620))
         openai.assert_not_called()
 
     def test_local_bid_correction_requires_a_complete_absolute_amount(self, openai):

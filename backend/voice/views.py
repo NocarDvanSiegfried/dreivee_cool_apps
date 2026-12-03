@@ -9,6 +9,7 @@ from time import monotonic
 from uuid import UUID
 
 from asgiref.sync import sync_to_async
+from django.conf import settings
 from django.db import transaction
 from django.http import StreamingHttpResponse
 from drf_spectacular.types import OpenApiTypes
@@ -38,7 +39,9 @@ AUDIO_EXTENSIONS = {".flac", ".m4a", ".mp3", ".mp4", ".mpeg", ".mpga", ".ogg", "
 
 class VoiceTranscriptionThrottle(AnonRateThrottle):
     scope = "voice_transcription"
-    rate = "10/min"
+
+    def get_rate(self):
+        return "10/min" if settings.VOICE_RATE_LIMITS_ENABLED else None
 
     def throttle_failure(self):
         logging.getLogger("voice.timing").warning(
@@ -72,7 +75,7 @@ class VoiceAnswerThrottle(VoiceTranscriptionThrottle):
     scope = "voice_answer"
 
     def allow_request(self, request, view):
-        if isinstance(request.data, dict) and "demo" in request.data:
+        if self.rate is not None and isinstance(request.data, dict) and "demo" in request.data:
             self.scope = "demo_answer"
             self.num_requests, self.duration = self.parse_rate("60/min")
         return super().allow_request(request, view)

@@ -41,7 +41,7 @@ test("final fragment prepares, resumes, exports and restarts in the browser", { 
     await page.getByRole("button", { name: "Подготовить смену" }).click();
     const upload = await uploadPromise;
     assert.equal(upload.status(), 201, await upload.text());
-    const start = page.getByRole("button", { name: "Запустить смену" });
+    const start = page.getByRole("button", { name: "Начать смену" });
     await start.waitFor();
     console.log(`Preparation to ready control: ${Math.round(performance.now() - preparing)} ms`);
     const finalUrl = page.url();
@@ -70,7 +70,7 @@ test("final fragment prepares, resumes, exports and restarts in the browser", { 
 
     const sameTab = await context.newPage();
     await sameTab.goto(finalUrl);
-    assert.equal(await sameTab.getByRole("button", { name: "Запустить смену" }).count(), 0);
+    assert.equal(await sameTab.getByRole("button", { name: "Начать смену" }).count(), 0);
     assert.equal((await read()).replay.started_at, started.replay.started_at);
     await sameTab.close();
     await context.setOffline(true);
@@ -132,10 +132,17 @@ test("final fragment prepares, resumes, exports and restarts in the browser", { 
     assert.equal(restartedStates[0].replay.started_at, restartedStates[1].replay.started_at);
     assert.equal(restartedStates[0].revision, restartedStates[1].revision);
     assert.equal((await read()).replay.started_at, started.replay.started_at);
-    const duplicateRestart = await page.request.post(`${origin}/api/demo/replay/final/`, {
-      multipart: { source_session: session, session: randomUUID() },
+    const secondSession = randomUUID();
+    const restartAgain = () => page.request.post(`${origin}/api/demo/replay/final/`, {
+      multipart: { source_session: session, session: secondSession },
     });
-    assert.equal(duplicateRestart.status(), 409);
+    const secondRestart = await restartAgain();
+    assert.equal(secondRestart.status(), 201);
+    assert.equal((await secondRestart.json()).session, secondSession);
+    const retry = await restartAgain();
+    assert.equal(retry.status(), 200);
+    assert.equal((await retry.json()).session, secondSession);
+    assert.equal((await read()).replay.started_at, started.replay.started_at);
   } finally {
     await browser.close();
   }
@@ -173,7 +180,7 @@ test("switching between historical previews starts the selected replay", { timeo
       const snapshot = await response.json();
       assert.equal(snapshot.state.replay.shift_id, id);
       assert.equal(typeof snapshot.state.replay.started_at, "number");
-      assert.equal(await page.getByRole("button", { name: "Запустить смену" }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Начать смену" }).count(), 0);
       return snapshot;
     };
     const first = await open(70736);

@@ -777,18 +777,7 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
                         apply_command(ride.state, {"action": "earnings_stop"})
                         reply += " Автоотклики выключены."
                 if cmd["action"] == "shift_start":
-                    mode = ride.state["earnings"]
-                    if mode["enabled"]:
-                        reply = "Статус «Свободен». Откликаюсь по вашим условиям."
-                    else:
-                        setup = {"action": "earnings_configure"}
-                        if mode["min_fare"] is not None:
-                            setup["min_fare"] = mode["min_fare"]
-                        orders = order_book(ride.state)
-                        visible = [orders[key] for key in ride.state["visible"] if key in orders]
-                        reply = "Статус «Свободен». " + earnings.configure(
-                            mode, setup, visible, context.get("driver_position", work_area.DRIVER_START),
-                        )
+                    reply = "Вы на линии. Слежу за заказами."
             ride.state["driver_free"] = smart_enabled
         elif cmd and cmd["action"] == "feed_refresh":
             replay.advance_manual_feed(ride.state, time.time())
@@ -1105,7 +1094,7 @@ FINAL_UPLOAD_SCHEMA = {
         "defer_start": {"type": "boolean", "default": True},
     },
     "oneOf": [
-        {"required": ["feed_snapshots", "smart_notifications", "orders", "zone_distances"],
+        {"required": ["feed_snapshots", "smart_notifications", "orders"],
          "not": {"required": ["source_session"]}},
         {"required": ["source_session"]},
     ],
@@ -1146,21 +1135,6 @@ def upload_final_replay(request):
     state = new_shift_state(request, owner)
     state["completed_fares"] = {}
     with transaction.atomic():
-        if source_id is not None and timeline[0].get("competition"):
-            previous = DemoRide.objects.select_for_update().get(pk=source_id, owner=owner)
-            retried = DemoRide.objects.filter(pk=session).first()
-            if retried:
-                require_owner(retried, owner)
-            if retried and previous.state.get("competition_restart") == str(session):
-                replay.refresh(retried.state)
-                return Response({"session": str(session), **result(retried, "")})
-            started_at = previous.state["replay"]["started_at"]
-            if (started_at is None or time.time() >= started_at + 120
-                    or previous.state.get("competition_restart") or previous.state.get("competition_restarted")):
-                return Response({"detail": "Перезапуск доступен один раз в первые две минуты смены."}, status=409)
-            previous.state["competition_restart"] = str(session)
-            previous.save(update_fields=["state"])
-            state["competition_restarted"] = True
         state["replay"] = {**timeline[0], "final_session": str(session),
                            "started_at": None if defer_start or source_id is not None else time.time()}
         ride, created = DemoRide.objects.get_or_create(pk=session, defaults={"state": state, "owner": owner})

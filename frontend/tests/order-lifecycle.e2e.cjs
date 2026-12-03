@@ -43,7 +43,7 @@ async function openShift(page, frames, notices = []) {
     return response.json();
   };
   await page.goto(origin + "/replay/?final=" + session);
-  await page.getByRole("button", { name: "Запустить смену" }).click();
+  await page.getByRole("button", { name: "Начать смену" }).click();
   return { snapshot, command, voice };
 }
 
@@ -76,20 +76,21 @@ test("final CSV keeps independent sources and resolves a submitted bid once", { 
     const latest = await waitForState(snapshot, s => s.feed_ids.includes(other));
     assert.equal(latest.orders[order].fare, 510);
     const secondTab = await context.newPage();
-    const bidTerms = { value: 500, order_version: latest.order_versions[order] };
+    const bidPrice = 510;
+    const bidTerms = { value: bidPrice, order_version: latest.order_versions[order] };
     const [bid, otherBid] = await Promise.all([
       command("bid", latest, bidTerms),
-      voice(secondTab, "Предложи 500 рублей", latest, {
+      voice(secondTab, `Предложи ${bidPrice} рублей`, latest, {
         spoken_order: order, spoken_order_version: latest.order_versions[order],
         shown_notice: order, shown_notice_deadline: latest.orders[order].notification_expires_at_ms,
         displayed_order_versions: latest.order_versions,
       }),
     ]);
     for (const result of [bid, otherBid]) {
-      assert.deepEqual(result.state.earnings.offer, { order, price: 500 });
+      assert.deepEqual(result.state.earnings.offer, { order, price: bidPrice });
       assert.equal(result.state.revision, latest.revision + 1);
     }
-    assert.ok([bid, otherBid].some(result => result.log_details?.order_id === order && result.log_details.bid === 500));
+    assert.ok([bid, otherBid].some(result => result.log_details?.order_id === order && result.log_details.bid === bidPrice));
     const pickup = await waitForState(snapshot, s => s.stage === "pickup", 12000);
     assert.equal(pickup.order, order);
     const waiting = await command("arrive", pickup);
@@ -97,9 +98,9 @@ test("final CSV keeps independent sources and resolves a submitted bid once", { 
     const trip = await command("start", waiting.state);
     assert.equal(trip.state.stage, "trip");
     const completed = await command("finish", trip.state);
-    assert.equal(completed.state.completed_fares[order], 500);
+    assert.equal(completed.state.completed_fares[order], bidPrice);
     const empty = await waitForState(snapshot, s => !s.feed_ids.length && !s.notification_ids.length, 20000);
-    assert.equal(empty.completed_fares[order], 500);
+    assert.equal(empty.completed_fares[order], bidPrice);
     const close = await voice(page, "Заверши смену", empty);
     assert.equal(close.state.work_state, "ended");
   } finally {
