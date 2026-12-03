@@ -1,0 +1,96 @@
+name: Open production voice budget
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: drivee-production
+  cancel-in-progress: false
+
+jobs:
+  open-budget:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Open a bounded voice run over SSH
+        shell: bash
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${SSH_PRIVATE_KEY:?Configure VPS_SSH_PRIVATE_KEY}"
+          : "${SSH_KNOWN_HOSTS:?Configure VPS_SSH_KNOWN_HOSTS}"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -f -- "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          budget_id=$(python3 -c 'import sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, sys.argv[1]))' \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          ssh -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=15 deploy@94.183.159.195 bash -s -- "$budget_id" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          budget_id=$1
+          root="$HOME/drivee-copilot"
+          exec 9>"$root/deploy.lock"
+          flock -w 30 9
+          release=$(readlink -f "$root/current")
+          release_name=${release##*/}
+          export IMAGE_TAG=${release_name%%.*}
+          [[ $IMAGE_TAG =~ ^[0-9a-f]{40}$ && $release == "$root/releases/"* ]]
+          export VOICE_SECRETS_FILE="$root/config/voice.env"
+          export WAKE_SECRETS_FILE="$root/config/wake.env"
+          export AI_BUDGET_ENV_FILE="$root/config/ai-budget.env"
+          compose=(docker compose --project-name drivee-copilot --env-file "$root/config/production.env"
+            -f "$release/compose.yaml" -f "$release/compose.production.yaml")
+          if [[ -f $AI_BUDGET_ENV_FILE ]]; then
+            previous=$(sed -n 's/^DRIVEE_AI_BUDGET_RUN=//p' "$AI_BUDGET_ENV_FILE")
+            if [[ $previous == "$budget_id" ]]; then
+              "${compose[@]}" exec -T backend python -m django ai_budget status "$budget_id"
+              exit 0
+            fi
+            if [[ -n $previous ]]; then
+              status=$("${compose[@]}" exec -T backend python -m django ai_budget status "$previous")
+              if [[ $status != *'closed=True' ]]; then
+                echo 'Close the previous voice run before opening another budget.' >&2
+                exit 1
+              fi
+            fi
+          fi
+          work=$(mktemp -d "$root/config/voice-budget.XXXXXX")
+          opened=0
+          applied=0
+          cleanup() {
+            result=$?
+            if ((result != 0 && opened)); then
+              "${compose[@]}" exec -T backend python -m django ai_budget close "$budget_id" || true
+            fi
+            if ((result != 0 && applied)); then
+              if [[ -f $work/previous ]]; then
+                mv -fT -- "$work/previous" "$AI_BUDGET_ENV_FILE"
+              else
+                rm -f -- "$AI_BUDGET_ENV_FILE"
+              fi
+              "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 60 backend || true
+            fi
+            rm -f -- "$work/previous" "$work/next"
+            rmdir "$work"
+          }
+          trap cleanup EXIT
+          if [[ -f $AI_BUDGET_ENV_FILE ]]; then cp -- "$AI_BUDGET_ENV_FILE" "$work/previous"; fi
+          printf '%s\n' "DRIVEE_AI_BUDGET_RUN=$budget_id" DRIVEE_AI_BUDGET_REQUIRED=1 \
+            DRIVEE_AI_LIVE_EGRESS=1 DRIVEE_QA_MANUAL_VOICE=0 > "$work/next"
+          AI_BUDGET_ENV_FILE="$work/next" "${compose[@]}" config --quiet
+          "${compose[@]}" exec -T backend python -m django ai_budget open "$budget_id" --total 60 --embeddings 0 --warmup 0
+          opened=1
+          mv -fT -- "$work/next" "$AI_BUDGET_ENV_FILE"
+          applied=1
+          "${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 60 backend
+          "${compose[@]}" exec -T backend python -m django ai_budget status "$budget_id"
+          REMOTE
