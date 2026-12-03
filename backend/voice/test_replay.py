@@ -145,7 +145,7 @@ class ReplayTests(TestCase):
                 self.assertEqual(states[1]["replay_ended"], offset == 600)
             self.assertTrue(states[1]["earnings"]["city_only"])
 
-    def test_competition_restart_is_forbidden_after_two_minutes(self):
+    def test_competition_can_restart_multiple_times_after_two_minutes(self):
         with TemporaryDirectory() as folder, patch("voice.demo_api.time.time", return_value=10000) as clock:
             write_replay_files(folder)
             run = self.client.post("/api/demo/replay/final/", {
@@ -153,10 +153,13 @@ class ReplayTests(TestCase):
                 for file in Path(folder).glob("*.csv")
             }).json()
             clock.return_value = 10120
-            response = self.client.post("/api/demo/replay/final/", {
-                "source_session": run["session"], "session": str(uuid4()),
-            })
-            self.assertEqual(response.status_code, 409)
+            for _ in range(2):
+                response = self.client.post("/api/demo/replay/final/", {
+                    "source_session": run["session"], "session": str(uuid4()),
+                })
+                self.assertEqual(response.status_code, 201, response.content)
+                run = response.json()
+                self.assertIsNone(run["state"]["replay"]["started_at"])
 
     def test_competition_preferences_survive_new_frames_and_explicit_cancellation(self):
         with TemporaryDirectory() as folder, patch("voice.demo_api.time.time", return_value=10000) as clock:
@@ -461,7 +464,6 @@ class ReplayTests(TestCase):
             files = {file.stem: file.read_bytes() for file in Path(folder).glob("*.csv")}
             variants = (
                 {name: data for name, data in files.items() if name != "orders"},
-                {name: data for name, data in files.items() if name != "zone_distances"},
                 {**files, "zone_distances": b"invalid\n"},
                 {**files, "zone_distances": b"zone_a,zone_b,distance_km\n1,1,0\n1,1,0\n"},
                 {**files, "zone_distances": b"zone_a,zone_b,distance_km\n1,1,NaN\n"},
@@ -480,6 +482,30 @@ class ReplayTests(TestCase):
                     self.assertEqual(response.status_code, 400, response.content)
                     self.assertFalse(DemoRide.objects.exists())
                     self.assertFalse(FinalReplay.objects.exists())
+
+    def test_final_upload_uses_archive_distances_when_matrix_is_omitted(self):
+        from .models import FinalReplay
+
+        with TemporaryDirectory() as folder:
+            write_replay_files(folder)
+            files = {file.stem: file.read_bytes() for file in Path(folder).glob("*.csv")
+                     if file.stem != "zone_distances"}
+            zones = (20, 21, 22, 26, 28, 29)
+            matrix = {a: {b: abs(a - b) * 1000 for b in zones} for a in zones}
+
+            def upload():
+                return self.client.post("/api/demo/replay/final/", {
+                    name: SimpleUploadedFile(f"{name}.csv", data) for name, data in files.items()
+                })
+
+            with patch("voice.final_replay.zone_distances", return_value={1: {1: 0}}):
+                rejected = upload()
+                self.assertEqual(rejected.status_code, 400)
+                self.assertIn("20", str(rejected.json()))
+            with patch("voice.final_replay.zone_distances", return_value=matrix):
+                accepted = upload()
+                self.assertEqual(accepted.status_code, 201, accepted.content)
+                self.assertEqual(FinalReplay.objects.get().timeline[4]["20"]["29"], 9000)
 
     def test_pause_keeps_replaying_and_close_hides_manual_feed(self):
         with TemporaryDirectory() as folder:
