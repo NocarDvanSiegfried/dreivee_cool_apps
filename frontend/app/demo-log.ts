@@ -27,6 +27,10 @@ export type LogEntry = {
     outcome: string;
     http_status?: number;
     capture_ms: number;
+    silence_ms?: number;
+    recorder_ms?: number;
+    file_prepare_ms?: number;
+    early_stt?: boolean;
     elapsed_ms: number;
     stt_ms?: number;
     provider_stt_ms?: number;

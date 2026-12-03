@@ -130,6 +130,8 @@ def configure(mode, cmd, available, origin):
     if cmd["action"] == "earnings_stop":
         mode.pop("pending_preferences", None)
         mode.update(enabled=False, configuring=False, suggested_fare=None)
+        if mode["offer"] and not mode["offer"].get("confirmed"):
+            return "Автоотклики выключены. Уже отправленный отклик ждёт ответа пассажира."
         return "Теперь откликаюсь только по вашей команде."
     if cmd["action"] == "earnings_clarify":
         mode.pop("pending_preferences", None)
