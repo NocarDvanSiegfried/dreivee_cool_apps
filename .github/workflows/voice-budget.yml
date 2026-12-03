@@ -1,8 +1,13 @@
-name: Open production voice budget
+name: Configure production voice usage
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Production voice usage mode
+        type: choice
+        options: [budgeted, unmetered]
+        default: budgeted
       resume_run_id:
         description: Workflow run ID whose budget should be reused
         required: false
@@ -20,16 +25,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Open a bounded voice run over SSH
+      - name: Configure voice usage over SSH
         shell: bash
         env:
           SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          VOICE_USAGE_MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
           : "${SSH_PRIVATE_KEY:?Configure VPS_SSH_PRIVATE_KEY}"
           : "${SSH_KNOWN_HOSTS:?Configure VPS_SSH_KNOWN_HOSTS}"
+          [[ $VOICE_USAGE_MODE == budgeted || ( $VOICE_USAGE_MODE == unmetered && -z $RESUME_RUN_ID ) ]]
           umask 077
           ssh_dir=$(mktemp -d)
           trap 'rm -f -- "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
@@ -43,11 +50,12 @@ jobs:
             "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id")
           ssh -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
-            -o ConnectTimeout=15 deploy@94.183.159.195 bash -s -- "$budget_id" "$resume" <<'REMOTE'
+            -o ConnectTimeout=15 deploy@94.183.159.195 bash -s -- "$budget_id" "$resume" "$VOICE_USAGE_MODE" <<'REMOTE'
           set -euo pipefail
           umask 077
           budget_id=$1
           resume=$2
+          usage_mode=$3
           root="$HOME/drivee-copilot"
           exec 9>"$root/deploy.lock"
           flock -w 30 9
@@ -63,7 +71,7 @@ jobs:
           # Keep Docker commands from consuming the rest of the SSH script.
           run_compose() { "${compose[@]}" "$@" </dev/null; }
           budget_status() { run_compose exec -T backend python -m django ai_budget status "$1"; }
-          if [[ -f $AI_BUDGET_ENV_FILE ]]; then
+          if [[ $usage_mode == budgeted && -f $AI_BUDGET_ENV_FILE ]]; then
             previous=$(sed -n 's/^DRIVEE_AI_BUDGET_RUN=//p' "$AI_BUDGET_ENV_FILE")
             if [[ -n $previous && $previous != "$budget_id" ]]; then
               status=$(budget_status "$previous")
@@ -94,20 +102,31 @@ jobs:
           }
           trap cleanup EXIT
           if [[ -f $AI_BUDGET_ENV_FILE ]]; then cp -- "$AI_BUDGET_ENV_FILE" "$work/previous"; fi
-          printf '%s\n' "DRIVEE_AI_BUDGET_RUN=$budget_id" DRIVEE_AI_BUDGET_REQUIRED=1 \
-            DRIVEE_AI_LIVE_EGRESS=1 DRIVEE_QA_MANUAL_VOICE=0 > "$work/next"
-          AI_BUDGET_ENV_FILE="$work/next" run_compose config --quiet
-          if [[ $resume == 1 || ${previous:-} == "$budget_id" ]]; then
-            status=$(budget_status "$budget_id")
-            [[ $status == *'total=60 '* && $status == *'closed=False' ]]
+          if [[ $usage_mode == unmetered ]]; then
+            printf '%s\n' DRIVEE_AI_UNMETERED=1 DRIVEE_AI_LIVE_EGRESS=1 DRIVEE_QA_MANUAL_VOICE=0 > "$work/next"
           else
-            run_compose exec -T backend python -m django ai_budget open "$budget_id" --total 60 --embeddings 0 --warmup 0
-            opened=1
+            printf '%s\n' "DRIVEE_AI_BUDGET_RUN=$budget_id" DRIVEE_AI_BUDGET_REQUIRED=1 \
+              DRIVEE_AI_LIVE_EGRESS=1 DRIVEE_QA_MANUAL_VOICE=0 > "$work/next"
+          fi
+          AI_BUDGET_ENV_FILE="$work/next" run_compose config --quiet
+          if [[ $usage_mode == budgeted ]]; then
+            if [[ $resume == 1 || ${previous:-} == "$budget_id" ]]; then
+              status=$(budget_status "$budget_id")
+              [[ $status == *'total=60 '* && $status == *'closed=False' ]]
+            else
+              run_compose exec -T backend python -m django ai_budget open "$budget_id" --total 60 --embeddings 0 --warmup 0
+              opened=1
+            fi
           fi
           mv -fT -- "$work/next" "$AI_BUDGET_ENV_FILE"
           applied=1
           run_compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 60 backend
-          run_compose exec -T -e EXPECTED_AI_RUN="$budget_id" backend python -c \
-            'import os; assert os.environ.get("DRIVEE_AI_BUDGET_RUN") == os.environ["EXPECTED_AI_RUN"]; assert os.environ.get("DRIVEE_AI_LIVE_EGRESS") == "1"; print("Voice budget configuration is active")'
-          budget_status "$budget_id"
+          if [[ $usage_mode == unmetered ]]; then
+            run_compose exec -T backend python -c \
+              'import os; from voice.ai_budget import unmetered; assert unmetered() and os.environ.get("DRIVEE_AI_LIVE_EGRESS") == "1"; print("Unmetered production voice is active")'
+          else
+            run_compose exec -T -e EXPECTED_AI_RUN="$budget_id" backend python -c \
+              'import os; assert os.environ.get("DRIVEE_AI_BUDGET_RUN") == os.environ["EXPECTED_AI_RUN"]; assert os.environ.get("DRIVEE_AI_LIVE_EGRESS") == "1"; print("Voice budget configuration is active")'
+            budget_status "$budget_id"
+          fi
           REMOTE

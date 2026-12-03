@@ -6,6 +6,7 @@ import httpx
 from django.db import DatabaseError, connection, transaction
 
 KINDS = ("stt", "llm", "tts", "embeddings", "warmup")
+VOICE_KINDS = ("stt", "llm", "tts")
 LIVE_HOSTS = {
     "stt": ("api.groq.com",),
     "llm": ("api.openai.com", "api.deepseek.com"),
@@ -20,6 +21,11 @@ class BudgetDenied(httpx.RequestError):
 
 def controlled():
     return bool(os.getenv("DRIVEE_AI_BUDGET_RUN")) or os.getenv("DRIVEE_AI_BUDGET_REQUIRED", "0") != "0"
+
+
+def unmetered():
+    return (os.getenv("DJANGO_PRODUCTION") == "1" and os.getenv("DRIVEE_AI_UNMETERED") == "1"
+            and not controlled())
 
 
 def run_id():
@@ -84,6 +90,7 @@ def hooks(kind):
             raise BudgetDenied("External AI requests are disabled.", request=request)
         if not allowed_destination(kind, request.url):
             raise BudgetDenied("AI destination is outside the allowed provider.", request=request)
-        reserve(category, request)
+        if category not in VOICE_KINDS or not unmetered():
+            reserve(category, request)
 
     return {"request": [before_request]}
