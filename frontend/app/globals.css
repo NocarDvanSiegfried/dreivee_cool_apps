@@ -732,6 +732,9 @@
 .trip-dialog[data-cancel] { padding-top: 18px; }
 .trip-dialog[data-cancel] .sheet-grip { display: none; }
 .trip-dialog[data-cancel] button { min-height: 46px; border-radius: 12px; }
+.trip-dialog-header { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 6px; }
+.trip-dialog-header h2 { grid-column: 2; margin: 0; }
+.trip-dialog .trip-dialog-assistant { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; border-radius: 50%; cursor: pointer; }
 .trip-reason-form { display: grid; gap: 8px; text-align: start; }
 .trip-reason-form textarea { min-height: 72px; padding: 10px; border-radius: 8px; background: var(--muted); }
 .ride-rating { display: flex; justify-content: space-evenly; }

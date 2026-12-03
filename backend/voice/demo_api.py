@@ -1,3 +1,5 @@
+import json
+import logging
 import os
 import re
 import time
@@ -254,6 +256,12 @@ def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=Tru
         yield "answer", result(ride, "Сначала запусти смену.")
         return
     caution = bool(transcript and context.get("speech_overlap"))
+    if transcript and os.getenv("DRIVEE_LOCAL_VOICE_TRACE") == "1" and os.getenv("DJANGO_PRODUCTION") != "1":
+        logging.getLogger("voice.timing").info(
+            "voice_input request_id=%s stage=%s replay=%s overlap=%s transcript=%s",
+            context["request_id"], ride.state["stage"], "replay" in ride.state, caution,
+            json.dumps(transcript, ensure_ascii=False),
+        )
     if caution and ORDER_VERB.search(normalize(transcript)):
         yield "answer", result(ride, REPEAT, speech=REPEAT)
         return
@@ -691,10 +699,24 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
                 if smart_enabled:
                     if ride.state.get("work_state") == "paused":
                         ride.state["break_due_at"] = now + shift_summary.BREAK_INTERVAL
+                        ride.state.pop("break_advice_acknowledged", None)
                     ride.state.pop("work_state", None)
                 reply = "Уведомления о новых заказах " + ("включены." if smart_enabled else "отключены.")
+                if cmd["action"] in ("smart_enable", "smart_disable") and transcript:
+                    reply = "Статус изменён на «Свободен»." if smart_enabled else "Статус изменён на «Занят»."
                 if cmd["action"] == "shift_start":
-                    reply = "Вы на линии. Слежу за заказами."
+                    mode = ride.state["earnings"]
+                    if mode["enabled"]:
+                        reply = "Вы на линии. Откликаюсь по вашим условиям."
+                    else:
+                        setup = {"action": "earnings_configure"}
+                        if mode["min_fare"] is not None:
+                            setup["min_fare"] = mode["min_fare"]
+                        orders = order_book(ride.state)
+                        visible = [orders[key] for key in ride.state["visible"] if key in orders]
+                        reply = "Вы на линии. " + earnings.configure(
+                            mode, setup, visible, context.get("driver_position", work_area.DRIVER_START),
+                        )
             ride.state["driver_free"] = smart_enabled
         elif cmd and cmd["action"] == "feed_refresh":
             replay.advance_manual_feed(ride.state, time.time())
@@ -721,10 +743,14 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
             if ride.state.get("work_state") or ride.state.get("replay_ended"):
                 reply = "Смена на паузе." if ride.state.get("work_state") == "paused" else "Смена завершена."
             else:
-                ride.state["break_due_at"] = now
+                ride.state["break_advice_acknowledged"] = True
                 reply = "Лучше остановиться в безопасном месте и сделать перерыв."
         elif cmd and cmd["action"] == "break_later":
-            if shift_summary.break_due(ride.state, now):
+            if shift_summary.break_due(ride.state, now) or (
+                ride.state.get("break_advice_acknowledged") and not ride.state.get("work_state")
+                and not ride.state.get("replay_ended")
+            ):
+                ride.state.pop("break_advice_acknowledged", None)
                 ride.state["break_due_at"] = now + shift_summary.BREAK_SNOOZE
                 reply = "Напомню через полчаса между заказами."
             else:
