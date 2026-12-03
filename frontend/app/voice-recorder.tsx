@@ -165,7 +165,8 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
       return response.data;
     },
   });
-  const active = view !== "chat";
+  const prepared = replaySession?.state.replay?.started_at === null;
+  const active = !prepared && view !== "chat";
   const listening = active && !muted && !endingConversation && !enrollingVoice;
   const { speaking, playingText, mobilePlayback, speechError, prepare, play, stop, waitingCue, audioContext } =
     useReplySpeech(apiOrigin, workspace, listening && bargeIn);
@@ -659,7 +660,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     if (source === "assistant-button") void play(farewell, undefined, undefined, farewellClip, 2500);
   }
 
-  const wakePhrase = useWakePhrase(active || assistantOpen || speaking || mobilePlayback || processing || enrollingVoice, startCompactVoice, !embedded);
+  const wakePhrase = useWakePhrase(prepared || active || assistantOpen || speaking || mobilePlayback || processing || enrollingVoice, startCompactVoice, !embedded);
 
   function confirmManualMode(timing?: VoiceTiming) {
     setVoiceAdvice(true);
@@ -682,7 +683,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   }
 
   return (
-    <div ref={workspace} className="demo-workspace" inert={replaySession?.state.replay?.started_at === null}>
+    <div ref={workspace} className="demo-workspace">
       <svg width="0" height="0" className="absolute pointer-events-none" aria-hidden="true" focusable="false">
         <defs>
           <radialGradient id="drive-avatar-light" cx="36%" cy="30%" r="83%">
@@ -707,6 +708,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
         <div ref={setDeviceScreen} className="demo-device-screen" data-driver-workspace={showDriverWorkspace || undefined}
           data-driver-chrome={showDriverChrome || undefined}
           data-driver-drawer-open={showDriverChrome && driverDrawerOpen ? driverDrawer : undefined}>
+          {prepared ? <p className="demo-order-search m-auto" role="status">Смена готова к запуску</p> : <>
           {showDriverChrome ? (
             <>
             <header className="demo-driver-header">
@@ -851,6 +853,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>}
+          </>}
         </div>
       </div>
       {ride.error && <p role="alert">{ride.error}</p>}
