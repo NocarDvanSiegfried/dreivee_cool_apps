@@ -474,9 +474,9 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
       try {
         const result = await checkRecording(apiOrigin, audio, driverVoice, AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]));
         if (controller.signal.aborted || session.current !== id) return timing.finish("cancelled");
-        if (result.decision === "matched" && result.transcript !== undefined) {
+        if (!result.speech_overlap && result.decision === "matched" && result.transcript !== undefined) {
           timing.recognized(result.stt_latency_ms ?? 0);
-          void dispatch(result.transcript, timing, true, result.speech_overlap);
+          void dispatch(result.transcript, timing, true);
         } else if (result.speech_overlap) {
           const prompt = "Слышу несколько голосов. Повторите команду, пожалуйста.";
           setSpeakerHint(prompt);

@@ -16,7 +16,11 @@ from redis import Redis, RedisError
 from django.conf import settings
 
 
-LOCAL_ORIGINS = {"localhost": "http://localhost", "localhost:3000": "http://localhost:3000"}
+LOCAL_ORIGINS = {
+    # A host-run Next.js dev server rewrites through Caddy on localhost:80.
+    "localhost": {"http://localhost", "http://localhost:3000"},
+    "localhost:3000": {"http://localhost:3000"},
+}
 WS_URL = "ws://127.0.0.1:8000/ws/wake/v1"
 PUBLIC_ORIGIN = "https://drive-assist.ru"
 PUBLIC_WS_URL = "wss://wake.drive-assist.ru:8443/ws/wake/v1"
@@ -98,7 +102,7 @@ def wake_token(request):
     if host == "backend:8000" and request.headers.get("X-Forwarded-Host") == "localhost:3000":
         host = "localhost:3000"
     if (
-        request.headers.get("Origin") != LOCAL_ORIGINS.get(host, "")
+        request.headers.get("Origin") not in LOCAL_ORIGINS.get(host, ())
         or request.headers.get("Sec-Fetch-Site") != "same-origin"
     ):
         return JsonResponse({"error": "origin_denied"}, status=403)

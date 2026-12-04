@@ -562,10 +562,7 @@ test("driver voice enrollment gates the full microphone turn and survives reload
   });
   await page.route("**/api/voice/answer/**", route => {
     const { demo, transcript, history } = route.request().postDataJSON();
-    if (demo.speech_overlap) {
-      assert.equal(transcript, "Погода сегодня хорошая. Бери.");
-      return route.fulfill({ json: { status: "ok", answer: "Слышу несколько голосов. Повторите команду, пожалуйста." } });
-    }
+    assert.ok(!demo.speech_overlap);
     assert.ok(history.every(turn => !turn.content.includes("Бери.")));
     commands.push(transcript);
     return route.fulfill({ json: { status: "ok", answer: "Предложение отправлено." } });
@@ -590,10 +587,10 @@ test("driver voice enrollment gates the full microphone turn and survives reload
   await say();
   await page.getByText("Голос не подтверждён", { exact: true }).waitFor();
   assert.deepEqual(commands, []);
-  const mixed = page.waitForResponse(res => res.url().includes("/voice/answer/"));
+  const mixed = page.waitForResponse(res => res.url().includes("/voice/driver/"));
   await say();
   await mixed;
-  await page.getByText("Слушаю водителя", { exact: true }).waitFor();
+  await page.getByText("Слышу несколько голосов. Повторите команду, пожалуйста.", { exact: true }).first().waitFor();
   assert.deepEqual(commands, []);
   const answered = page.waitForResponse(res => res.url().includes("/voice/answer/"));
   await say();

@@ -4,10 +4,18 @@ import httpx
 from django.test import SimpleTestCase
 from time import perf_counter
 
-from .transcription import transcription_result
+from .transcription import transcribe, transcription_result
 
 
 class TranscriptTests(SimpleTestCase):
+    @patch.dict("os.environ", {"STT_PROVIDER": "groq"})
+    @patch("voice.transcription.client.post")
+    @patch("voice.transcription.contains_speech", return_value=False)
+    def test_no_speech_does_not_call_groq(self, contains_speech, post):
+        result = transcribe(b"audio", "test.webm")
+        self.assertEqual(result["transcript"], "")
+        post.assert_not_called()
+
     def test_subtitle_credit_is_silence_but_real_command_is_preserved(self):
         for text, expected in (("Субтитры создавал DimaTorzok.", ""), ("Продолжение следует…", ""),
                                ("Поменяй статус на свободен.", "Поменяй статус на свободен.")):

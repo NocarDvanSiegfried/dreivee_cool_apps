@@ -30,11 +30,12 @@ class DriverVoiceTests(SimpleTestCase):
             fields["profile"] = profile
         return self.client.post("/api/voice/driver/", fields)
 
+    @patch("voice.overlap.needs_caution", return_value=False)
     @patch("voice.speaker.transcribe")
     @patch("voice.speaker.extractor")
     @patch("voice.speaker.embedding")
     @patch("voice.speaker.utterances")
-    def test_only_verified_speech_reaches_transcription(self, utterances, embedding, extractor, stt):
+    def test_only_verified_speech_reaches_transcription(self, utterances, embedding, extractor, stt, needs_caution):
         extractor.return_value.dim = 2
         utterances.return_value = [np.ones(4 * speaker.RATE)]
         driver = np.array([1., 0.])
@@ -51,6 +52,10 @@ class DriverVoiceTests(SimpleTestCase):
         stt.assert_not_called()
         utterances.return_value = [np.ones(speaker.RATE)]
         embedding.side_effect = None
+        needs_caution.return_value = True
+        self.assertEqual(self.post(profile).json(), {"decision": "uncertain", "speech_overlap": True})
+        stt.assert_not_called()
+        needs_caution.return_value = False
         stt.return_value = {"transcript": "Ставь пятьсот", "stt_latency_ms": 90}
         self.assertEqual(self.post(profile).json(), {"decision": "matched", **stt.return_value})
         stt.assert_called_once()

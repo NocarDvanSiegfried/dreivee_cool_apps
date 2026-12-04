@@ -50,7 +50,7 @@ export function DriverVoiceSetting({ origin, profile, enrolling, onStart, onEnro
     const stopTracks = () => stream?.getTracks().forEach(track => track.stop());
     try {
       setHint("Открываю микрофон…");
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       controller.signal.throwIfAborted();
       recorder = new MediaRecorder(stream);
       const chunks: Blob[] = [];

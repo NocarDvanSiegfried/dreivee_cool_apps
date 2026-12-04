@@ -6,6 +6,7 @@ import { createEarlyTranscription, earlyPauseMs } from "./early-transcription";
 import { endsConversation } from "./conversation-end";
 import { withWebmDuration } from "./webm-duration";
 import { createCabinSpeechGate } from "./cabin-noise";
+import { createRnnoiseNode } from "./rnnoise";
 
 const formats = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
 const vadPollMs = 20;
@@ -13,6 +14,7 @@ const speechOnsetMs = 80;
 type EarlyResult = { reply: VoiceTranscript; upload: number; received: number; filePrepareMs: number };
 type Interruption = { text: string; done?: Promise<void> };
 export type CaptureTiming = { silence_ms: number; recorder_ms: number; file_prepare_ms: number; early_stt: boolean };
+type Capture = { microphone: MediaStream; audio: MediaStream };
 
 export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: RefObject<HTMLDivElement | null>,
   onAudio: (audio: File, speechEnd: number, source: "vad" | "manual", sentManually: boolean,
@@ -21,7 +23,8 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
   onEarlyAudio: (audio: File, signal: AbortSignal) => Promise<VoiceTranscript>,
   sharedAudioContext: RefObject<AudioContext | null>, noisyCabin: boolean, verifySpeaker: boolean,
   playingText: RefObject<string>, onInterrupt: () => Promise<void> | undefined) {
-  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [capture, setCapture] = useState<Capture | null>(null);
+  const stream = capture?.microphone;
   const [manual, setManual] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordingCycle, setRecordingCycle] = useState(0);
@@ -47,6 +50,19 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
     if (!enabled || !visible || document.hidden) return;
     let closed = false;
     let acquired: MediaStream | undefined;
+    let filterContext: AudioContext | undefined;
+    let filter: Awaited<ReturnType<typeof createRnnoiseNode>> | undefined;
+    let filtered: MediaStream | undefined;
+    let resumeTimer: number | undefined;
+    const releaseFilter = () => {
+      filter?.disconnect();
+      filter?.destroy();
+      filter = undefined;
+      filtered?.getTracks().forEach(track => track.stop());
+      if (filterContext) void filterContext.close().catch(() => {});
+      filterContext = undefined;
+      filtered = undefined;
+    };
     const disconnected = () => fail("Микрофон отключён. Подключите его и включите запись.");
     let retryTimer: number | undefined;
     async function connect(retried = false) {
@@ -55,13 +71,43 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
         return;
       }
       try {
-        acquired = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        acquired = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
         if (closed) {
           acquired.getTracks().forEach(track => track.stop());
           return;
         }
         acquired.getAudioTracks().forEach(track => track.addEventListener("ended", disconnected));
-        setStream(acquired);
+        try {
+          const context = new AudioContext({ sampleRate: 48000 });
+          filterContext = context;
+          await Promise.race([
+            context.resume(),
+            new Promise<never>((_, reject) => {
+              resumeTimer = window.setTimeout(() => reject(new Error("Audio context is suspended")), 750);
+            }),
+          ]);
+          if (context.state !== "running" || context.sampleRate !== 48000) throw new Error("RNNoise requires 48 kHz");
+          const node = await createRnnoiseNode(context);
+          if (closed) {
+            node.destroy();
+            return;
+          }
+          filter = node;
+          const source = context.createMediaStreamSource(acquired);
+          const output = context.createMediaStreamDestination();
+          output.channelCount = 1;
+          source.connect(filter).connect(output);
+          filtered = output.stream;
+          node.onprocessorerror = () => {
+            releaseFilter();
+            if (!closed && acquired) setCapture({ microphone: acquired, audio: acquired });
+          };
+        } catch {
+          releaseFilter();
+        } finally {
+          window.clearTimeout(resumeTimer);
+        }
+        if (!closed) setCapture({ microphone: acquired, audio: filtered ?? acquired });
       } catch (error) {
         if (closed) return;
         if (!retried && error instanceof DOMException && error.name === "NotReadableError") {
@@ -77,16 +123,18 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
       closed = true;
       window.clearTimeout(timer);
       window.clearTimeout(retryTimer);
+      window.clearTimeout(resumeTimer);
+      releaseFilter();
       acquired?.getTracks().forEach(track => {
         track.removeEventListener("ended", disconnected);
         track.stop();
       });
-      setStream(null);
+      setCapture(null);
     };
   }, [enabled, visible]);
 
   useEffect(() => {
-    if (!enabled || !visible || !stream?.active || suspended) return;
+    if (!enabled || !visible || !capture?.microphone.active || suspended) return;
     const mimeType = formats.find(format => MediaRecorder.isTypeSupported(format));
     if (!mimeType) {
       fail("Браузер не поддерживает формат записи. Попробуйте другой браузер.");
@@ -116,7 +164,7 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
       recorder.stop();
     };
     try {
-      recorder = new MediaRecorder(stream, { mimeType });
+      recorder = new MediaRecorder(capture.audio, { mimeType });
       recorder.ondataavailable = event => {
         if (event.data.size) chunks.push(event.data);
         if (flushAt === undefined) return;
@@ -192,7 +240,7 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
       const meter = audioContext.createAnalyser();
       analyser = meter;
       meter.fftSize = 1024;
-      source = audioContext.createMediaStreamSource(stream);
+      source = audioContext.createMediaStreamSource(capture.microphone);
       source.connect(meter);
       const samples = new Float32Array(meter.fftSize);
       const updateDetection = () => setManual(manualQA || audioContext.state !== "running");
@@ -269,7 +317,7 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
         if (context !== sharedAudioContext?.current) void context.close().catch(() => {});
       }
     };
-  }, [enabled, visible, stream, suspended, workspaceRef, sharedAudioContext, noisyCabin, verifySpeaker, recordingCycle, playingText]);
+  }, [enabled, visible, capture, suspended, workspaceRef, sharedAudioContext, noisyCabin, verifySpeaker, recordingCycle, playingText]);
 
   const ready = recording && enabled && !waiting && visible && Boolean(stream?.active);
   return { connected: Boolean(stream?.active), ready, capturingSpeech, manual: manual && ready,

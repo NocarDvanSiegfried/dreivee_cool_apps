@@ -1,4 +1,5 @@
 import atexit
+import io
 import json
 import os
 import re
@@ -8,10 +9,12 @@ from time import perf_counter
 
 import httpx
 import av
+import numpy as np
 from asgiref.sync import sync_to_async
 
 from .ai_budget import BudgetDenied, hooks
 from .overlap import RATE, decoded_mono
+from .vad import GROQ_SPEECH_THRESHOLD, utterances
 
 
 STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
@@ -117,10 +120,28 @@ def transcription_request():
     }
 
 
+def contains_speech(audio):
+    stream = io.BytesIO(audio) if isinstance(audio, bytes) else audio
+    try:
+        frames = list(decoded_mono(stream, "flt"))
+    except (av.FFmpegError, ValueError, IndexError) as exc:
+        raise TranscriptionError("Could not decode audio for speech detection.") from exc
+    finally:
+        stream.seek(0)
+    if not frames:
+        return False
+    try:
+        return bool(utterances(np.concatenate(frames), threshold=GROQ_SPEECH_THRESHOLD))
+    except (OSError, RuntimeError) as exc:
+        raise TranscriptionUnavailable("Speech detection is unavailable.") from exc
+
+
 def transcribe(audio, filename):
     global last_activity
     if uses_vosk():
         return transcribe_vosk(audio)
+    if not contains_speech(audio):
+        return {"model": MODEL, "transcript": "", "stt_latency_ms": 0.0}
     request = transcription_request()
     started = perf_counter()
     try:

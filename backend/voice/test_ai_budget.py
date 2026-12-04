@@ -90,7 +90,8 @@ class AIRequestBudgetTests(TransactionTestCase):
         )
         with make_client(transport=mock, event_hooks=transcription.client.event_hooks) as stt, \
              make_client(transport=mock, event_hooks=synthesis.client.event_hooks) as tts, \
-             patch.object(transcription, "client", stt), patch.object(synthesis, "client", tts), \
+             patch.object(transcription, "client", stt), patch.object(transcription, "contains_speech", return_value=True), \
+             patch.object(synthesis, "client", tts), \
              patch.object(transcription, "last_activity", float("-inf")), patch.object(llm_service, "_client", None), \
              patch.object(llm_service, "httpx", mock_httpx), patch.object(embeddings, "httpx", mock_httpx), \
              patch.object(synthesis, "read_cached_audio", return_value=None):

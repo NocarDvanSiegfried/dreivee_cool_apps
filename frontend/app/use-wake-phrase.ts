@@ -142,7 +142,7 @@ export function useWakePhrase(blocked: boolean, onWake: () => void, initiallyEna
       // for microphone access before waiting on its autoplay policy.
       const resumed = context.resume().then(() => true, () => false);
       stream = await navigator.mediaDevices.getUserMedia({ audio: {
-        channelCount: 1, echoCancellation: true, noiseSuppression: true,
+        channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
       } });
       if (controller.signal.aborted) {
         stream.getTracks().forEach(track => track.stop());
