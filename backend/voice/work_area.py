@@ -27,12 +27,22 @@ WITHIN = re.compile(r"(?:работаю|работаем|бери заказы) 
 TOWARD = re.compile(r"еду (?:домой )?в (\w+) бери (?:заказы )?по пути\b")
 
 
-REPLAY_AREA_WARNING = ("В этой смене доступны номера зон. Снимите ограничение по району, "
-                       "чтобы искать заказы по номеру зоны.")
+REPLAY_AREA_WARNING = "В этой смене используются номера зон. Скажите «Заказы по пути в зону 27»."
+
+
+def uses_zones(state):
+    return bool(state.get("replay", {}).get("shift_id"))
+
+
+def clear_named_area(mode):
+    for key in ("work_area", "home_direction"):
+        if key in mode:
+            mode[key] = None
+        mode.get("pending_preferences", {}).pop(key, None)
 
 
 def has_incompatible_area(state, mode, direction=None):
-    return bool(state.get("replay", {}).get("shift_id") and
+    return bool(uses_zones(state) and
                 (mode.get("work_area") or mode.get("home_direction") or direction))
 
 

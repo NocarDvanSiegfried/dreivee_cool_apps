@@ -337,6 +337,8 @@ def refresh(state, now=None):
     if not replay:
         return
     demo = replay["shift_id"] == 0
+    if not demo:
+        work_area.clear_named_area(state.get("earnings", {}))
     now = time.time() if now is None else now
     state["snapshot_at_ms"] = now * 1000
     if replay["started_at"] is None:
