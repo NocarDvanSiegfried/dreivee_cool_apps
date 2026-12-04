@@ -337,15 +337,15 @@ class ReplayTests(TestCase):
             self.assertEqual(repeated["order"], "101")
             self.assertNotEqual(repeated["order_version"], first["order_version"])
 
-    def test_named_preference_is_preserved_and_explained_in_both_csv_modes(self):
+    def test_csv_modes_use_zones_without_inheriting_named_areas(self):
         from .models import DemoDriverPreferences
         from .session_access import browser_owner, preference_key
         opened = self.client.put(f"/api/demo/feed/{uuid4()}/")
         owner = browser_owner(opened.wsgi_request)
 
         client_profile = uuid4()
-        profile = DemoDriverPreferences.objects.create(
-            id=preference_key(owner, client_profile), conditions={"work_area": "Сайсары"})
+        profile = DemoDriverPreferences.objects.create(id=preference_key(owner, client_profile),
+            conditions={"work_area": "Сайсары", "home_direction": "Центр", "min_fare": 600})
         suffix = f"?preference_profile={client_profile}"
         home = self.client.put(f"/api/demo/feed/{uuid4()}/{suffix}").json()
         self.assertEqual(home["state"]["earnings"]["work_area"], "Сайсары")
@@ -357,13 +357,22 @@ class ReplayTests(TestCase):
             final = self.client.post(f"/api/demo/replay/final/{suffix}", uploads).json()
         for opened in (archived, final):
             with self.subTest(shift=opened["state"]["replay"]["shift_id"]):
+                mode = opened["state"]["earnings"]
+                self.assertIsNone(mode["work_area"])
+                self.assertIsNone(mode["home_direction"])
+                self.assertEqual(mode["min_fare"], 600)
                 result = self.client.post("/api/demo/command/", {
                     "session": opened["session"], "revision": opened["state"]["revision"],
                     "request_id": str(uuid4()), "action": "recommend",
                 }).json()
-                self.assertIn("номера зон", result["answer"])
-                self.assertNotEqual(result.get("log_details", {}).get("action"), "recommend")
-                self.assertEqual(result["state"]["earnings"]["work_area"], "Сайсары")
+                self.assertNotIn("номера зон", result["answer"])
+                named = self.client.post("/api/voice/answer/", {
+                    "transcript": "Работаю только в Сайсарах",
+                    "demo": {"session": opened["session"], "revision": result["state"]["revision"],
+                             "request_id": str(uuid4())},
+                }, content_type="application/json").json()
+                self.assertIn("номера зон", named["answer"])
+                self.assertIsNone(named["state"]["earnings"]["work_area"])
         profile.refresh_from_db()
         self.assertEqual(profile.conditions["work_area"], "Сайсары")
 

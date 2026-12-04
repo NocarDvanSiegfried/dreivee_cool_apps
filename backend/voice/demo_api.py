@@ -755,13 +755,15 @@ def report_shift(state, now, *, archive=False):
     return shift_summary.answer(state, now, metadata, idle)
 
 
-def new_shift_state(request, owner):
+def new_shift_state(request, owner, *, zones=False):
     state = initial_state()
     profile = request.query_params.get("preference_profile")
     if profile is not None:
         profile_id = preference_key(owner, serializers.UUIDField().run_validation(profile))
         conditions = DemoDriverPreferences.objects.filter(pk=profile_id).values_list("conditions", flat=True).first()
         state.update(preference_profile=str(profile_id), earnings=earnings.initial_mode(conditions))
+    if zones:
+        work_area.clear_named_area(state["earnings"])
     return state
 
 
@@ -1034,6 +1036,10 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
                 return result(ride, "")
             if cmd["action"] == "earnings_step" and context.get("shown_notice_deadline"):
                 cmd = {**cmd, "shown_notice": context.get("shown_notice"), "shown_notice_deadline": context["shown_notice_deadline"]}
+            if cmd["action"] == "earnings_configure" and work_area.uses_zones(ride.state):
+                if work_area.has_incompatible_area(ride.state, cmd):
+                    return result(ride, work_area.REPLAY_AREA_WARNING)
+                cmd = {key: value for key, value in cmd.items() if key not in ("work_area", "home_direction")}
             reply = apply_command(ride.state, cmd, next_notice=bool(context.get("notification_expires_at_ms")),
                                   on_district_route=context.get("district_drive", False),
                                   enroute_order=context.get("enroute_order"),
@@ -1209,7 +1215,7 @@ def start_replay(request):
     metadata = replay.archive_shift(shift_id) if archived else catalog[shift_id][1]
     if metadata is None:
         return Response({"detail": "Смена не найдена."}, status=404)
-    state = new_shift_state(request, owner)
+    state = new_shift_state(request, owner, zones=True)
     state["completed_fares"] = {}
     state["replay"] = {"shift_id": metadata["shift_id"], "start": metadata["start"],
                        "end": metadata["end"] if full_archive else metadata.get("preview_end", metadata["end"]),
@@ -1313,7 +1319,7 @@ def upload_final_replay(request):
         timeline = source.timeline
     else:
         timeline = final_replay.import_fragment(request.FILES)
-    state = new_shift_state(request, owner)
+    state = new_shift_state(request, owner, zones=True)
     state["completed_fares"] = {}
     with transaction.atomic():
         state["replay"] = {**timeline[0], "final_session": str(session),
