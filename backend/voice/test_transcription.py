@@ -1,11 +1,43 @@
 from io import BytesIO
 from unittest.mock import patch
+import wave
 
 import httpx
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase
+from django.test import override_settings
 from time import perf_counter
 
 from .transcription import transcribe, transcription_result
+
+
+@override_settings(VOICE_RATE_LIMITS_ENABLED=False)
+class OptionalVadTests(SimpleTestCase):
+    @patch("voice.views.transcribe_async")
+    def test_enabled_vad_skips_groq_for_silence(self, stt):
+        audio = BytesIO()
+        with wave.open(audio, "wb") as recording:
+            recording.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            recording.writeframes(bytes(32000))
+        response = self.client.post("/api/voice/transcribe/", {
+            "audio": SimpleUploadedFile("silence.wav", audio.getvalue(), "audio/wav"),
+            "silero_vad": "true",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["model"], "silero-vad")
+        stt.assert_not_called()
+
+    @patch("voice.views.transcribe_async", return_value={"model": "groq", "transcript": "Ставь 500", "stt_latency_ms": 10})
+    @patch("voice.views.inspect_vad_upload", return_value=(True, False))
+    def test_enabled_vad_still_sends_speech_to_groq(self, inspect, stt):
+        response = self.client.post("/api/voice/transcribe/", {
+            "audio": SimpleUploadedFile("speech.wav", b"speech", "audio/wav"),
+            "silero_vad": "true",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["transcript"], "Ставь 500")
+        inspect.assert_called_once()
+        stt.assert_awaited_once()
 
 
 class TranscriptTests(SimpleTestCase):
@@ -34,6 +66,7 @@ class TranscriptTests(SimpleTestCase):
 
         vosk.side_effect = recognize
         self.assertEqual(transcribe(recording, "audio.webm")["transcript"], "убери фильтры")
+        self.assertEqual(post.call_args.kwargs["data"]["prompt"], "Драйви")
         vosk.assert_called_once()
 
 

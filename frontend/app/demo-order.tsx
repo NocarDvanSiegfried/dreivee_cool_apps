@@ -1,9 +1,8 @@
 "use client";
 
 import { Fragment, type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { homeDemoSessionKey, restartHomeDemo } from "./home-demo-reset";
+import { restartHomeDemo } from "./home-demo-reset";
 import { createReplayClock, isCurrentSnapshot, type ReplayClock } from "./replay-clock";
-import { withPreferenceProfile } from "./preference-profile";
 import { afterDropoff, drivePosition, driveTo, isDistrict, positionAlong, routeFrom, travelDuration, type DistrictDrive, type EventId, type RelocationAdvice } from "./district-navigation";
 import { driverStart, findRouteDestination, isOrderOnTheWay, orderRoute, rideRouteColors, type RidePoint, type RouteDestination } from "./ride-routes";
 import type { YakutskDistrict } from "./yakutsk-map";
@@ -276,18 +275,14 @@ export function useDemoRide(apiOrigin: string, replaySession: ReplaySession | un
 
   useEffect(() => {
     if (session.current) return;
-    let id = crypto.randomUUID();
-    try {
-      id = sessionStorage.getItem(homeDemoSessionKey) || id;
-      sessionStorage.setItem(homeDemoSessionKey, id);
-    } catch { /* Session can still run without browser storage. */ }
+    const id = crypto.randomUUID();
     session.current = id;
     resume.current = openHomeFeed(id).then(state => { sync(state); })
       .catch(() => setError("Не удалось загрузить демо. Восстанавливаем соединение."));
   }, [apiOrigin]);
 
   async function openHomeFeed(id: string, signal?: AbortSignal) {
-    const response = await fetch(withPreferenceProfile(`${apiOrigin}/api/demo/feed/${id}/`), { method: "PUT", signal, credentials: "include" });
+    const response = await fetch(`${apiOrigin}/api/demo/feed/${id}/`, { method: "PUT", signal, credentials: "include" });
     if (!response.ok) throw new Error("Не удалось загрузить демо.");
     return (await response.json() as ReplaySession).state;
   }
