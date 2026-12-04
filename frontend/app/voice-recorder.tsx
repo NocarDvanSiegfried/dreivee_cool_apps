@@ -72,7 +72,7 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   const [error, setError] = useState("");
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [compactVoice, setCompactVoice] = useState(false);
-  const [enRouteDestination, setEnRouteDestination] = useState<RouteDestination | null>(null);
+  const [enRouteDestination, setEnRouteDestination] = useState<RouteDestination | null>(replaySession?.state.route_destination ?? null);
   const awaitingRouteDestination = useRef(false);
   const [endingConversation, setEndingConversation] = useState(false);
   const greetingIndex = useRef(0);
@@ -336,32 +336,67 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
   </button>;
   async function sendDriverReply(text: string, context = ride.context(), timing?: VoiceTiming, cautious = false) {
     driverTurn.current++;
-    const command = text.toLowerCase().trim().replace(/[.!?]+$/u, "");
-    const cancelRoute = /^(?:отмени|выключи|отключи|сними|останови) (?:поиск |фильтр )?(?:заказов|заказы) по пути$/u.test(command);
-    const routeRequest = /^(?:найди|найти|ищи|покажи|включи поиск) заказы по пути(?:\s+(.+))?$/u.exec(command);
-    const routeWithZone = /^еду в (зону .+?)[,.]? (?:найди|ищи|покажи) заказы по пути$/u.exec(command);
-    const startRoute = routeRequest ?? routeWithZone;
+    const command = text.toLowerCase().replace(/[,.!?:;…—]+/gu, " ").replace(/\s+/gu, " ").trim()
+      .replace(/^(?:(?:драйви|давай|можешь|можно|пожалуйста) )+/u, "").replace(/ пожалуйста$/u, "");
+    if (/^(?:вернись|верни меня|вернуться|назад|открой|покажи) (?:обратно )?(?:в |к )?лент[уые](?: заказов)?$/u.test(command)) {
+      let reply = "Лента заказов уже открыта.";
+      if (ride.stage !== "offer" || ride.earnings?.offer) {
+        reply = "В ленту можно вернуться после текущего заказа.";
+      } else if (ride.showDemand || ride.drive) {
+        const exited = !ride.drive || await ride.cancelDrive();
+        if (exited) {
+          if (ride.showDemand) ride.toggleDemand();
+          setDriverTab(0);
+          reply = "Открыла ленту заказов.";
+        } else {
+          reply = "Не удалось вернуться в ленту. Повтори команду.";
+        }
+      }
+      conversation.announce(reply);
+      timing?.answerReady();
+      if (active) await play(reply, undefined, timing);
+      return;
+    }
+    const cancelRoute = /^(?:убери|убрать|сбрось|сбросить|отмени|отменить|выключи|отключи|сними|останови) (?:(?:(?:поиск|фильтр) )?(?:заказов|заказы) по пути|поиск по пути|(?:(?:этот|все) )?фильтры?(?: по пути)?)$/u.test(command) ||
+      Boolean((enRouteDestination || awaitingRouteDestination.current) &&
+        /^(?:не ищи (?:заказы )?по пути|убери(?: это)?|сбрось)$/u.test(command));
+    const routeRequest = /^(?:(?:найди|найти|поищи|ищи|подбери|покажи|сделай|сделать|включи)(?: мне)? (?:поиск )?)?заказ(?:ы|ов)? по пути(?:\s+(.+))?$/u.exec(command);
+    const routeWithDestination = /^еду (?:в|к|на|до) (.+?) (?:найди|ищи|покажи) заказы по пути$/u.exec(command);
+    const startRoute = routeRequest ?? routeWithDestination;
     if (cancelRoute || startRoute || awaitingRouteDestination.current) {
       const destinationName = startRoute ? startRoute[1]?.replace(/^(?:до|к|в|на)\s+/u, "") : command;
-      const byZone = Boolean(ride.replay?.shift_id);
-      const destination = destinationName && findRouteDestination(destinationName, byZone);
+      const byZone = Boolean(replaySession);
+      let destination = destinationName ? findRouteDestination(destinationName, byZone) : undefined;
       let reply: { text: string; url?: string };
       if (cancelRoute) {
         awaitingRouteDestination.current = false;
-        setEnRouteDestination(null);
-        reply = modeReplies.route_off;
+        const response = await ride.setRoute(null);
+        const locationFilter = enRouteDestination && "mode" in enRouteDestination && (enRouteDestination.mode === "pickup" || enRouteDestination.mode === "dropoff");
+        reply = response?.state.route_destination === null ? (locationFilter ? { text: "Сняла фильтр места." } : modeReplies.route_off) :
+          { text: "Не удалось снять фильтр. Повтори команду." };
       } else if (ride.drive || ride.stage !== "offer" || ride.replayEnded) {
         awaitingRouteDestination.current = false;
         reply = { text: "Поиск по пути доступен между поездками." };
-      } else if (destination) {
-        awaitingRouteDestination.current = false;
-        setEnRouteDestination(destination);
-        reply = modeReplies.route_on;
       } else {
-        awaitingRouteDestination.current = true;
-        reply = byZone
-          ? { text: destinationName ? "Не поняла номер зоны. Повторите его." : "В какую зону вы едете? Назовите её номер." }
-          : destinationName ? { text: "Не нашла это место. Уточните адрес или назовите район." } : modeReplies.route_destination;
+        if (!destination && destinationName && byZone) {
+          const extracted = await ride.command({ action: "route_extract", text: destinationName });
+          if (extracted?.answer) destination = findRouteDestination(extracted.answer, byZone);
+        }
+        if (destination || (destinationName && !byZone)) {
+          awaitingRouteDestination.current = false;
+          const response = destination ? await ride.setRoute(destination) :
+            await ride.command({ action: "route_lookup", text: destinationName });
+          const applied = response?.state.route_destination && response.answer === "Включила поиск заказов по пути.";
+          if (applied) setDriverTab(0);
+          else awaitingRouteDestination.current = true;
+          reply = applied ? modeReplies.route_on :
+            { text: response?.answer || "Не удалось включить фильтр. Повтори команду." };
+        } else {
+          awaitingRouteDestination.current = true;
+          reply = byZone
+            ? { text: destinationName ? "Не поняла номер зоны. Повторите его." : "В какую зону вы едете? Назовите её номер." }
+            : destinationName ? { text: "Не нашла это место. Уточните адрес или назовите район." } : modeReplies.route_destination;
+        }
       }
       conversation.announce(reply.text, reply.text, reply.url);
       timing?.answerReady();
@@ -422,7 +457,9 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
         }
       }
       if (!endsConversation(transcript)) {
-        void sendDriverReply(transcript, context, timing, Boolean(interruption && !verified));
+        const displayed = await context;
+        const answersVisibleNotice = displayed.shown_notice && /^(?:бери|прими|принять|пропусти|пропустить)(?: заказ)?$/u.test(choice);
+        void sendDriverReply(transcript, context, timing, Boolean(interruption && !verified && !answersVisibleNotice));
         return;
       }
       await finishVoiceConversation(timing);
@@ -759,12 +796,11 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
           <div className="orders-screen" hidden={assistantOpen}>
             <DriverOrders key={ride.stage === "offer" ? (ride.replay || ride.visibleOrders.length ? "offers" : "empty") : ride.order.id}
               ride={ride} startVoice={startCompactVoice} assistantOpen={assistantOpen}
-              onBreakChoice={changeWorkStatus} statusPending={statusPending}
               startSmartVoice={() => changeView("voice")} endVoice={endMapVoice}
               wakePhrase={wakePhrase}
               smartEnabled={free} courierOnly={filter === "Курьер"} panel={driverPanel} statusToast={showDriverChrome ? statusToast : undefined}
               showEnRoute={showDriverChrome && driverTab === 0}
-              enRouteDestination={enRouteDestination} setEnRouteDestination={setEnRouteDestination}
+              enRouteDestination={enRouteDestination}
               onMapViewChange={() => setDriverTab(0)}
               mapVoice={active && !assistantOpen ? {
                 expanded: !compactVoice, expand: () => setCompactVoice(false),

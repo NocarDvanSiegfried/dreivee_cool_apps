@@ -53,12 +53,13 @@ type Order = {
 type ReplayOrder = {
   notification_terms?: Pick<ReplayOrder, "fare" | "suggested_fare" | "pickup_m" | "pickup_minutes" | "counter_limit">;
   on_way_zones?: number[];
-  dropoff_area?: string | number; pickup_area?: string | number;
+  dropoff_area?: string | number | null; pickup_area?: string | number | null;
   counter_limit?: number;
   id: string; fare_paused_at_ms?: number; notification_expires_at_ms?: number; feed_expires_at_ms?: number; feed_started_at_ms?: number; fare: number; suggested_fare: number; pickup_m: number; pickup_minutes: number; trip_minutes: number;
   pickup: string; destination: string; passenger: string; meeting: string;
 };
-type ReplaySnapshot = DemoSnapshot & {
+type ReplaySnapshot = Omit<DemoSnapshot, "route_destination"> & {
+  route_destination?: RouteDestination | null;
   orders?: Record<string, ReplayOrder>;
   notification_ids?: string[];
   replay_ended?: boolean;
@@ -69,10 +70,15 @@ export const replaySessionKey = "drive-case-session";
 export type OrderStage = "offer" | "bidding" | "pickup" | "waiting" | "trip" | "completed";
 export const arrivalCommand = "Сообщить пассажиру, что я на месте";
 export type Ride = ReturnType<typeof useDemoRide>;
-type RideCommand = Pick<DemoCommandRequestRequest, "action" | "order" | "value" | "notification_expires_at_ms" | "expected_fare" | "order_version" | "from_feed" | "text" | "district" | "period" | "weekday" | "hour">;
+type RideCommand = Pick<DemoCommandRequestRequest, "order" | "value" | "notification_expires_at_ms" | "expected_fare" | "order_version" | "from_feed" | "text" | "district" | "period" | "weekday" | "hour"> & {
+  action: DemoCommandRequestRequest["action"] | "route_set" | "route_clear" | "route_extract" | "route_lookup";
+  route_name?: string; route_zone?: number; route_point?: RidePoint; route_osm?: boolean;
+};
 
-function matchesRouteFilter(filter: RouteDestination, origin: RidePoint, order: Pick<Order, "id" | "destination" | "on_way_zones">, homeDemo: boolean) {
+function matchesRouteFilter(filter: RouteDestination, origin: RidePoint,
+  order: Pick<Order, "id" | "destination" | "on_way_zones"> & Pick<ReplayOrder, "dropoff_area">, homeDemo: boolean) {
   if ("zone" in filter) return order.on_way_zones?.includes(filter.zone) ?? (findRouteDestination(order.destination, true)?.name === filter.name);
+  if (homeDemo && order.dropoff_area === filter.name) return true;
   return isOrderOnTheWay(origin, filter.point, orderRoute(order.id, homeDemo));
 }
 
@@ -147,6 +153,10 @@ export function useDemoRide(apiOrigin: string, replaySession: ReplaySession | un
       const active = currentDrive.current;
       const instruction = state.demand;
       const previous = serverState.current;
+      if (state.route_destination !== undefined &&
+          (state.route_destination || previous.route_destination || state.revision !== previous.revision)) {
+        setEnRouteDestination(state.route_destination);
+      }
       if (state.stage !== "offer" || state.earnings?.offer || state.work_state || state.replay_ended || state.break_due ||
           active || instruction?.sequence !== previous.demand?.sequence || enRouteDestination) {
         setRelocation(null);
@@ -362,7 +372,7 @@ export function useDemoRide(apiOrigin: string, replaySession: ReplaySession | un
     setError("");
     try {
       const sent = performance.now();
-      const { data: result } = await axios.post<DemoReply>(
+      const { data: result } = await axios.post<Omit<DemoReply, "state"> & { state: ReplaySnapshot }>(
         apiOrigin + "/api/demo/command/", { ...context(), ...data }, { withCredentials: true },
       );
       const resolvingOffer = data.action === "earnings_step" && serverState.current.earnings?.offer;
@@ -414,6 +424,12 @@ export function useDemoRide(apiOrigin: string, replaySession: ReplaySession | un
   }, [drive]);
   return { stage, messages, price, order, arrival, onRide, error, draft: snapshot.draft, legStartedAt: snapshot.legStartedAt,
     clock,
+    serverRoute: snapshot.route_destination,
+    setRoute: (destination: RouteDestination | null) => command(destination
+      ? { action: "route_set", route_name: destination.name,
+          ...("zone" in destination ? { route_zone: destination.zone } :
+            { route_point: destination.point, route_osm: destination.osmAddress }) }
+      : { action: "route_clear" }),
     showDemand, demand: snapshot.demand, mapInstruction, tripPrompt: snapshot.trip_prompt,
     relocation,
     toggleDemand: () => {
@@ -888,7 +904,7 @@ function OfferCard({ item, ride, sheetContainer, smart = false, smartVoice, open
           </div>
         </div>
       </> : <strong>{item.pickup} → {item.destination}</strong>}
-      {smart && deadline && <div className="demo-order-countdown"><FeedCountdown deadline={deadline} startedAt={deadline - offerLifetimeMs} clock={ride.clock} /></div>}
+      {smart && deadline && <div className="demo-order-countdown"><FeedCountdown deadline={deadline} startedAt={deadline - (ride.replay?.shift_id === 0 && !ride.drive ? 20_000 : 15_000)} clock={ride.clock} /></div>}
       {fareInput === null ? <>
         <Button className={fullscreen ? "demo-order-accept" : undefined} disabled={sendingFare} onClick={() => void sendOffer()}>Принять за {item.fare} ₽</Button>
         <p className="fare-options-label">Предложите свою цену{fullscreen ? ":" : ""}</p>
@@ -940,7 +956,6 @@ function OfferCard({ item, ride, sheetContainer, smart = false, smartVoice, open
 }
 
 const noticeFadeMs = 220;
-const offerLifetimeMs = 15_000;
 
 function SmartNotifications({ items, renderCard, clock }: {
   items: Order[]; renderCard: (item: Order) => ReactNode; clock: ReplayClock;
@@ -954,12 +969,9 @@ function SmartNotifications({ items, renderCard, clock }: {
   return cards.map(item => <Fragment key={item.id + ":" + item.noticeDeadline}>{renderCard(item)}</Fragment>);
 }
 
-export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endVoice, openChat, wakePhrase, smartEnabled, courierOnly, panel, statusToast, showEnRoute, onMapViewChange, enRouteDestination, setEnRouteDestination, assistantOpen, onBreakChoice, statusPending }: MapAssistantProps & {
+export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endVoice, openChat, wakePhrase, smartEnabled, courierOnly, panel, statusToast, showEnRoute, onMapViewChange, enRouteDestination, assistantOpen }: MapAssistantProps & {
   assistantOpen: boolean;
-  onBreakChoice: (action: "shift_pause" | "break_later") => void;
-  statusPending: boolean;
   enRouteDestination: RouteDestination | null;
-  setEnRouteDestination: (destination: RouteDestination | null) => void;
   ride: Ride; smartEnabled?: boolean; courierOnly?: boolean; panel?: ReactNode; statusToast?: string; showEnRoute?: boolean; onMapViewChange?: () => void;
   startSmartVoice: () => void;
 }) {
@@ -980,7 +992,7 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
   const [localDetailsId, setLocalDetailsId] = useState<Order["id"] | null>(null);
   const [enRouteOpen, setEnRouteOpen] = useState(false);
   const [enRouteDraft, setEnRouteDraft] = useState("");
-  const [enRouteError, setEnRouteError] = useState(false);
+  const [enRouteError, setEnRouteError] = useState("");
   const byZone = Boolean(ride.replay?.shift_id);
   const [showSampleMap, setShowSampleMap] = useState(false);
   const selectedDestination = findRouteDestination(enRouteDraft, byZone);
@@ -992,8 +1004,10 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
   const drive = ride.drive;
   const waitingForPassenger = Boolean(ride.earnings?.offer);
   const routeFilter = !drive && enRouteDestination && ("zone" in enRouteDestination) === byZone ? enRouteDestination : null;
+  const placeMode = enRouteDestination && "mode" in enRouteDestination ? enRouteDestination.mode : undefined;
+  const filterLabel = placeMode === "pickup" ? "Место посадки" : placeMode === "dropoff" ? "Место высадки" : "Заказы по пути";
   const offers = drive ? ride.visibleOrders.filter(item => item.id === drive.orderId && (drive.phase === "offered" || waitingForPassenger)) :
-    routeFilter ? ride.visibleOrders.filter(item => item.pausedAt !== undefined ||
+    routeFilter && !ride.serverRoute ? ride.visibleOrders.filter(item => item.pausedAt !== undefined ||
       matchesRouteFilter(routeFilter, ride.position, item, ride.replay?.shift_id === 0)) : ride.visibleOrders;
   const displayed = ride.replay && ride.submittedOrder
     ? [ride.submittedOrder, ...offers.filter(item => item.id !== ride.submittedOrder?.id)] : offers;
@@ -1201,20 +1215,12 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
           refreshAfterPull(event.currentTarget.scrollTop, event.changedTouches[0]?.clientY);
           pullStart.current = null;
         } : undefined}>
-        {ride.breakDue && !assistantOpen && !panel && !smartOrder && !detailsOpen && !enRouteOpen &&
-          <section className="shift-break-reminder" aria-label="Перерыв">
-            <strong>Сделаем перерыв?</strong>
-            <p>Когда остановишься в безопасном месте, поставь смену на паузу.</p>
-            <div>
-              <Button disabled={statusPending} onClick={() => onBreakChoice("shift_pause")}>На паузу</Button>
-              <Button variant="secondary" disabled={statusPending} onClick={() => onBreakChoice("break_later")}>Через 30 минут</Button>
-            </div>
-          </section>}
         {feed.map(item => renderCard(drive ? ride.noticeOrder(item) : { ...item, noticeDeadline: undefined }))}
         {!feed.length && !ride.error && <div className="demo-order-search" role="status">
-          {!courierOnly && !ride.replayEnded && <span className="demo-search-spinner" aria-hidden="true" />}
+          {!courierOnly && !ride.replayEnded && !routeFilter && <span className="demo-search-spinner" aria-hidden="true" />}
           {ride.replayEnded ? "Смена завершена" : courierOnly ? "Курьерских заказов пока нет" :
-            routeFilter ? "Ищем заказы по пути" : "Поиск заказов"}
+            routeFilter ? placeMode === "pickup" ? "Пока нет заказов с посадкой здесь" :
+              placeMode === "dropoff" ? "Пока нет заказов с высадкой здесь" : "Пока нет заказов по пути" : "Поиск заказов"}
         </div>}
         {!feed.length && ride.error && <div className="offer-card empty-offers">
           {ride.restartDemo && <Button variant="secondary" onClick={ride.restartDemo}>Повторить демо</Button>}
@@ -1223,10 +1229,15 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
       {enRouteVisible && sheetContainer && <Dialog.Root open={enRouteOpen} onOpenChange={setEnRouteOpen}>
         <div className="enroute-control" data-active={Boolean(enRouteDestination)}>
           {enRouteDestination ? <>
-            <div role="status"><strong>Заказы по пути</strong><small>{enRouteDestination.name}</small></div>
-            <button type="button" ref={enRouteCancel} aria-label="Выключить заказы по пути" onClick={() => {
-              setEnRouteDestination(null);
-              requestAnimationFrame(() => enRouteTrigger.current?.focus({ preventScroll: true }));
+            <div role="status"><strong>{filterLabel}</strong><small>
+              {"point" in enRouteDestination && enRouteDestination.osmAddress
+                ? <a href={`https://www.openstreetmap.org/?mlat=${enRouteDestination.point[1]}&mlon=${enRouteDestination.point[0]}#map=18/${enRouteDestination.point[1]}/${enRouteDestination.point[0]}`}
+                    target="_blank" rel="noreferrer" title="Открыть в OpenStreetMap">{enRouteDestination.name} · OSM</a>
+                : enRouteDestination.name}
+            </small></div>
+            <button type="button" ref={enRouteCancel} aria-label={placeMode === "pickup" || placeMode === "dropoff" ? "Снять фильтр места" : "Выключить заказы по пути"} onClick={() => {
+              void ride.setRoute(null).then(() =>
+                requestAnimationFrame(() => enRouteTrigger.current?.focus({ preventScroll: true })));
             }}>
               <X size={12} aria-hidden="true" />
             </button>
@@ -1245,30 +1256,31 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
           }}>
             <MapSheet className="fare-picker demo-order-sheet enroute-sheet">
               <Dialog.Title>Заказы по пути</Dialog.Title>
-              <form onSubmit={event => {
+              <form onSubmit={async event => {
                 event.preventDefault();
-                if (!selectedDestination) {
-                  setEnRouteError(true);
+                if (!selectedDestination && byZone) {
+                  setEnRouteError("Введите номер зоны.");
                   return;
                 }
-                setEnRouteError(false);
-                setEnRouteDestination(selectedDestination);
-                setEnRouteOpen(false);
+                setEnRouteError("");
+                const response = selectedDestination ? await ride.setRoute(selectedDestination) :
+                  await ride.command({ action: "route_lookup", text: enRouteDraft });
+                if (response?.state.route_destination && response.answer === "Включила поиск заказов по пути.") setEnRouteOpen(false);
+                else setEnRouteError(response?.answer || "Не удалось включить фильтр.");
               }}>
                 <label className="enroute-address">
                   <span className="sr-only">{byZone ? "Зона назначения" : "Адрес назначения"}</span>
                   <MapPin size={18} aria-hidden="true" />
                   <input type="text" value={enRouteDraft} onChange={event => {
                     setEnRouteDraft(event.target.value);
-                    setEnRouteError(false);
+                    setEnRouteError("");
                   }}
                     placeholder={byZone ? "Номер зоны" : "Куда едем?"}
-                    aria-invalid={enRouteError} aria-describedby={enRouteError ? "enroute-error" : undefined}
+                    aria-invalid={Boolean(enRouteError)} aria-describedby={enRouteError ? "enroute-error" : undefined}
                     inputMode={byZone ? "numeric" : "text"}
                     autoComplete="off" enterKeyHint="go" required />
                 </label>
-                {enRouteError && <p id="enroute-error" role="alert">{byZone ? "Введите номер зоны." :
-                  "Не нашли это место в демо. Уточните адрес или введите название района."}</p>}
+                {enRouteError && <p id="enroute-error" role="alert">{enRouteError}</p>}
                 <Button type="submit" disabled={!enRouteDraft.trim()}>Поехать</Button>
               </form>
             </MapSheet>

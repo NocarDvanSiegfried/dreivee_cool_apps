@@ -271,13 +271,13 @@ class ReplayTests(TestCase):
                 }, content_type="application/json").json()
 
             shown = {"shown_notice": "102", "shown_notice_deadline": 10015000}
-            without_speech = speak("Бери", **shown)
+            without_speech = speak("Бери")
             self.assertIn("попроси рекомендацию", without_speech["answer"])
             heard = {"spoken_order": "101", "spoken_order_version": version}
             self.assertEqual(speak("А далеко ехать?", **heard)["log_details"]["order_id"], "101")
             self.assertEqual(speak("А сколько до подачи?", **shown, **heard)["log_details"]["order_id"], "101")
             clock.return_value += 5
-            stale = speak("Бери", **shown, **heard)
+            stale = speak("Бери", **heard)
             self.assertIn("Условия заказа изменились", stale["answer"])
             self.assertIsNone(stale["state"]["earnings"]["offer"])
 
@@ -1107,6 +1107,46 @@ class ReplayTests(TestCase):
                         self.assertEqual(response["smart_enabled"], expected)
                         self.assertEqual(self.client.get(url).json()["state"]["smart_enabled"], expected)
 
+    def test_basic_voice_commands_across_demo_archive_and_uploaded_csv(self):
+        with TemporaryDirectory() as folder, patch.dict("os.environ", {"DRIVEE_REPLAY_DIR": folder}), \
+                patch("voice.demo_api.time.time", return_value=10000):
+            write_replay_files(folder)
+            for mode in ("demo", "archive", "upload"):
+                with self.subTest(mode=mode):
+                    session = str(uuid4())
+                    if mode == "demo":
+                        opened = self.client.put(f"/api/demo/feed/{session}/").json()
+                    elif mode == "archive":
+                        opened = self.client.post("/api/demo/replay/",
+                            {"session": session, "shift_id": 70736}, content_type="application/json").json()
+                    else:
+                        opened = self.client.post("/api/demo/replay/final/", {
+                            file.stem: SimpleUploadedFile(file.name, file.read_bytes())
+                            for file in Path(folder).glob("*.csv")
+                        }).json()
+                        session = opened["session"]
+                    state = opened["state"]
+
+                    def speak(text):
+                        nonlocal state
+                        response = self.client.post("/api/voice/answer/", {
+                            "transcript": text, "demo": {"session": session, "revision": state["revision"],
+                                "request_id": str(uuid4())}}, content_type="application/json")
+                        self.assertEqual(response.status_code, 200)
+                        result = response.json()
+                        state = result["state"]
+                        return result
+
+                    self.assertTrue(speak("Запусти смену")["smart_enabled"])
+                    self.assertFalse(speak("Можешь поменять статус на занят?")["smart_enabled"])
+                    self.assertIn("Занят", speak("Какой у меня статус?")["answer"])
+                    self.assertTrue(speak("Поставь статус свободен")["smart_enabled"])
+                    speak("Откликайся сама от 500 рублей")
+                    self.assertTrue(state["earnings"]["enabled"])
+                    self.assertEqual(state["earnings"]["min_fare"], 500)
+                    speak("Не откликайся")
+                    self.assertFalse(state["earnings"]["enabled"])
+
     def test_daily_events_question_in_main_demo_and_csv_shift(self):
         from voice.demo_api import run_demo
         from voice.rag.service import RagFact, YAKUTSK
@@ -1180,6 +1220,111 @@ class ReplayTests(TestCase):
             self.assertEqual(self.client.get(url, {"shift_id": 999999}).status_code, 503)
             self.assertEqual(self.client.get(url, {"shift_id": 70736}).status_code, 200)
 
+    def test_demo_route_filter_persists_and_limits_voice_recommendations(self):
+        session = str(uuid4())
+        with patch("voice.demo_api.time.time", return_value=10000):
+            state = self.client.put(f"/api/demo/feed/{session}/").json()["state"]
+            original = state["feed_ids"]
+
+            state = self.client.post("/api/voice/answer/", {
+                "transcript": "Сделай заказы по пути Петра Алексеева, 72.",
+                "demo": dict(session=session, revision=state["revision"], request_id=str(uuid4())),
+            }, content_type="application/json").json()["state"]
+            self.assertEqual(state["feed_ids"], [])
+            state = self.client.get(f"/api/demo/replay/{session}/").json()["state"]
+            self.assertEqual(state["route_destination"]["name"], "улица Петра Алексеева, 72")
+            result = self.client.post("/api/voice/answer/", {
+                "transcript": "Какой заказ лучше взять?",
+                "demo": dict(session=session, revision=state["revision"], request_id=str(uuid4())),
+            }, content_type="application/json").json()
+            self.assertEqual(result["answer"], "Подходящих заказов пока нет.")
+            state = result["state"]
+            state = self.client.post("/api/voice/answer/", {
+                "transcript": "Убери фильтры, пожалуйста.",
+                "demo": dict(session=session, revision=state["revision"], request_id=str(uuid4())),
+            }, content_type="application/json").json()["state"]
+            self.assertIsNone(state["route_destination"])
+            self.assertEqual(state["feed_ids"], original)
+
+    def test_city_lookup_from_home_demo_accepts_only_unambiguous_local_places(self):
+        session = str(uuid4())
+        with patch.dict("os.environ", {"DRIVEE_NOMINATIM_SEARCH_URL": ""}):
+            state = self.client.put(f"/api/demo/feed/{session}/").json()["state"]
+            for address, expected in [
+                ("Сокровищница Якутии", "улица Кирова, 12"),
+                ("в Сокровищницу Якутии", "улица Кирова, 12"),
+                ("Вилюйский переулок, дом один", "Вилюйский переулок, 1"),
+                ("Вилюйский тракт, д. к1", "Вилюйский тракт, к1"),
+                ("Вилюйский, 1", None),
+                ("ул. 2-я Набережная, д. 1", "2-я Набережная улица, 1"),
+                ("улица Притузова дом 10 корпус 1", "улица Притузова, 10 корпус 1"),
+                ("улица Притузова дом 23 литера В", "улица Притузова, 23В"),
+                ("Сайсары", None),
+                ("район Сайсары", "Сайсары"),
+                ("Москва, улица Кирова, 12", None),
+                ("Л'Этуаль", None),
+            ]:
+                with self.subTest(address=address):
+                    result = self.client.post("/api/demo/command/", dict(
+                        session=session, revision=state["revision"], request_id=str(uuid4()),
+                        action="route_lookup", text=address), content_type="application/json").json()
+                    if expected:
+                        self.assertEqual(result["state"]["route_destination"]["name"], expected)
+                    else:
+                        self.assertIn("Якутске", result["answer"])
+                        self.assertEqual(result["state"]["route_destination"], state["route_destination"])
+                    state = result["state"]
+
+    def test_named_places_filter_pickup_dropoff_and_direction_in_home_demo(self):
+        session = str(uuid4())
+        with patch("voice.demo_api.time.time", return_value=10000):
+            state = self.client.put(f"/api/demo/feed/{session}/").json()["state"]
+            for phrase, place, mode, include, exclude in [
+                ("Найди заказы в 202-м микрорайоне", "micro202", "pickup", "114", "116"),
+                ("Найди заказы в двести второй микрорайон", "micro202", "dropoff", "116", "114"),
+                ("Покажи заказы в двести третьем микрорайоне", "micro203", "pickup", "116", "114"),
+                ("Найди заказы в 203-й", "micro203", "dropoff", "114", "116"),
+                ("Заказы у школы двадцать один", "school21", "pickup", "118", "119"),
+                ("Заказы в школу 21", "school21", "dropoff", "119", "118"),
+                ("Заказы из квартала труда", "truda", "pickup", "119", "118"),
+                ("Заказы с высадкой у квартала труда", "truda", "dropoff", "118", "119"),
+                ("Найди заказы по пути в Школу 21", "school21", "along", "107", "118"),
+                ("Найди заказы по пути в Квартал труда", "truda", "along", "112", "119"),
+                ("Ищи заказы по пути в 203-й микрорайон", "micro203", "along", "106", "116"),
+                ("Покажи заказы в центре", "Центр", "pickup", "113", "104"),
+                ("Найди заказы в центр", "Центр", "dropoff", "104", "113"),
+                ("Найди заказы из Октябрьского", "Октябрьский", "pickup", "115", "105"),
+            ]:
+                with self.subTest(phrase=phrase):
+                    state = self.client.post("/api/voice/answer/", {
+                        "transcript": phrase, "demo": dict(session=session, revision=state["revision"],
+                                                          request_id=str(uuid4())),
+                    }, content_type="application/json").json()["state"]
+                    self.assertEqual((state["route_destination"]["place"], state["route_destination"]["mode"]), (place, mode))
+                    self.assertIn(include, state["feed_ids"])
+                    self.assertNotIn(exclude, state["feed_ids"])
+
+    def test_demo_voice_recommendation_holds_feed_price_across_refresh(self):
+        session = str(uuid4())
+        with patch("voice.demo_api.time.time", return_value=10000) as clock:
+            state = self.client.put(f"/api/demo/feed/{session}/").json()["state"]
+
+            def speak(transcript, **context):
+                nonlocal state
+                response = self.client.post("/api/voice/answer/", {"transcript": transcript,
+                    "demo": dict(session=session, revision=state["revision"], request_id=str(uuid4()), **context)},
+                    content_type="application/json").json()
+                state = response["state"]
+                return response
+
+            clock.return_value = 10029
+            recommendation = speak("Какой заказ лучше взять?")
+            key = recommendation["log_details"]["order_id"]
+            fare = state["orders"][key]["fare"]
+            clock.return_value = 10031
+            accepted = speak("Прими", shown_notice="201", shown_notice_deadline=10050000)
+            self.assertEqual(accepted["state"]["earnings"]["offer"], {"order": key, "price": fare})
+
     def test_main_demo_keeps_feed_after_notice_expiry_and_supports_counteroffers(self):
         session = str(uuid4())
         feed = f"/api/demo/feed/{session}/"
@@ -1196,12 +1341,13 @@ class ReplayTests(TestCase):
             self.assertEqual([(state["orders"][key]["passenger"], state["orders"][key]["fare"]) for key in opening[:6]],
                              [("Анна", 500), ("Иван", 620), ("Марина", 410), ("Алексей", 580), ("Саша", 390), ("Виктор", 540)])
             self.assertEqual(state["notification_ids"], ["market"])
+            self.assertEqual(state["orders"]["market"]["notification_expires_at_ms"], 10020000)
             for key in opening:
                 self.assertNotIn("feed_expires_at_ms", state["orders"][key])
             clock.time.return_value = ticks.time.return_value = 10016
             state = self.client.get(snapshot).json()["state"]
             self.assertEqual(state["visible"], opening)
-            self.assertEqual(state["notification_ids"], [])
+            self.assertEqual(state["notification_ids"], ["market"])
             def command(action, **extra):
                 nonlocal state
                 reply = self.client.post("/api/demo/command/", {"session": session, "revision": state["revision"],
@@ -1212,11 +1358,16 @@ class ReplayTests(TestCase):
             self.assertIsNone(state["earnings"]["offer"])
             command("decline", order="theatre")
             clock.time.return_value = ticks.time.return_value = 10026
+            state = self.client.get(snapshot).json()["state"]
+            self.assertNotIn("201", state["feed_ids"])
+            self.assertEqual(state["notification_ids"], [])
+            clock.time.return_value = ticks.time.return_value = 10030
             state = self.client.put(feed).json()["state"]
             self.assertEqual(state["feed_ids"], ["201", "market", *opening[2:-1]])
             self.assertEqual(state["orders"]["201"]["pickup"], "Старый город, «Кружало»")
             self.assertEqual(state["orders"]["201"]["destination"], "Площадь Победы")
             self.assertIn("201", state["smart_order_ids"])
+            self.assertEqual(state["orders"]["201"]["notification_expires_at_ms"], 10050000)
             self.assertEqual(state["orders"]["market"]["pickup_m"], 1080)
             self.assertNotIn("market", state["notification_ids"])
             command("bid", order="market", value=550)
@@ -1343,7 +1494,7 @@ class ReplayVoiceCommandsTests(TestCase):
 
     def test_voice_cancels_once_when_the_command_includes_a_reason(self):
         self.client.defaults["REMOTE_ADDR"] = "192.0.2.43"
-        for phrase in ("Отмени заказ. Пассажир не вышел", "Отмени заказ потому что дорога перекрыта"):
+        for phrase in ("Отмени заказ адрес неверный", "Отмени заказ дорога перекрыта"):
             with self.subTest(phrase=phrase):
                 self.turn("Возьми первый", feed_order_ids=self.state["visible"])
                 self.turn()
@@ -1457,7 +1608,7 @@ class ReplayVoiceCommandsTests(TestCase):
     def test_bare_position_selects_visible_order_and_bare_accept_uses_focus(self):
         self.assertIn("450 рублей", self.turn("Второй", feed_order_ids=["102", "101"]))
         self.assertIsNone(self.state["earnings"]["offer"])
-        self.turn("Бери", shown_notice="102", shown_notice_deadline=10015000)
+        self.turn("Бери")
         self.assertEqual(self.state["earnings"]["offer"], {"order": "101", "price": 450})
 
     def test_retry_of_spoken_450_keeps_original_bid_after_confirmation(self):
