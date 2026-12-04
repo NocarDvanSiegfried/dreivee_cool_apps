@@ -1,4 +1,5 @@
-import { ArrowUpRight, CalendarDays, Database, GitBranch, Layers, Server, Upload, Workflow } from "lucide-react";
+import { CalendarDays, Upload } from "lucide-react";
+import { ArchitectureRoadmap } from "./architecture-roadmap";
 import { NextSection } from "./next-section";
 import { IntroVideo } from "./intro-video";
 import { AssistantIntro } from "./assistant-intro";
@@ -9,21 +10,6 @@ import Image from "next/image";
 import styles from "./scenarios.module.css";
 
 export const metadata = { title: "Драйви — помощник водителя" };
-
-const stack = [
-  { title: "Фронтенд", tools: "Next.js · React · TypeScript · shadcn/ui · Tailwind CSS",
-    text: "Интерфейс водителя показывает ленту заказов, карту и этапы поездки. Браузер записывает голос, отправляет его на сервер и воспроизводит ответ Драйви.",
-    detail: "OpenAPI — общий контракт фронтенда и бэкенда. Kubb генерирует из него типы, API-клиент и хуки TanStack Query. Тот же контракт можно посмотреть в Swagger UI.", icon: Layers },
-  { title: "Бэкенд и агент", tools: "Django REST Framework · Drivee Agent Harness · OpenAI",
-    text: "Django хранит состояние смены и разбирает типовые команды по правилам. Для свободных формулировок Harness передаёт модели контекст смены и доступные инструменты.",
-    detail: "Модель предлагает действие. Перед ставкой Django проверяет этап поездки и срок заявки, а при повторе запроса возвращает сохранённый результат.", icon: Server },
-  { title: "Данные, кэш и RAG", tools: "PostgreSQL · Redis · Parquet · PyArrow",
-    text: "PostgreSQL хранит состояние смены, а PyArrow читает архив заказов из Parquet. Redis отдаёт готовые аудиореплики и сокращает ожидание озвучки.",
-    detail: "Для вопросов об афише RAG ищет события по смыслу и добавляет найденные сведения в контекст ответа. Поиск включается настройкой сервера.", icon: Database },
-  { title: "Сборка и деплой", tools: "Docker Compose · Caddy · GitHub Actions · GHCR",
-    text: "GitHub Actions собирает и проверяет образы Next.js и Django, затем публикует их в GHCR с тегом коммита.",
-    detail: "На сервере Docker Compose скачивает образы, запускает миграции и обновляет сервисы. Caddy принимает HTTPS, а PostgreSQL и Redis доступны во внутренней сети.", icon: Workflow },
-];
 
 type Feature = { title: string; description: string; example?: string; limit?: string; illustration: string };
 
@@ -126,27 +112,11 @@ export default function Presentation() {
         {index === sections.length - 1 && <Link className={styles.next} href="/replay/"><CalendarDays size={18} aria-hidden="true" /> Попробовать на смене</Link>}
       </section>;
       })}
-      <section id="scenarios-architecture" className={`${styles.phase} ${styles.architecture}`} aria-labelledby="scenarios-architecture-title">
-        <h2 id="scenarios-architecture-title">Как устроена Драйви</h2>
-        <p className={styles.commandFlow}>Голос → распознавание → локальный разбор или Agent Harness → проверка действия → ответ</p>
-        <div className={styles.stack}>
-          {stack.map(({ title, tools, text, detail, icon: Icon }) => <article className={styles.stackCard} key={title}>
-            <Icon size={24} aria-hidden="true" />
-            <h3>{title}</h3>
-            <p className={styles.stackTools}>{tools}</p>
-            <p>{text}</p>
-            <p className={styles.stackDetail}>{detail}</p>
-          </article>)}
-        </div>
-        <div className={styles.architectureActions}>
-          <a className={styles.next} href="https://app.notion.com/p/C4-4296cda1001f81d69059e41b03f38287" target="_blank" rel="noopener noreferrer">Архитектура подробнее <ArrowUpRight size={17} aria-hidden="true" /></a>
-          <a className={styles.next} href="https://github.com/NocarDvanSiegfried/dreivee_cool_apps">
-            <GitBranch size={16} aria-hidden="true" /> GitHub
-          </a>
-        </div>
-      </section>
       </div>
     </div></PresentationAvatar>
+    <section id="scenarios-architecture" className={`${styles.phase} ${styles.architecture}`} aria-labelledby="scenarios-architecture-title">
+      <ArchitectureRoadmap />
+    </section>
     <section id="live-check" className={styles.liveCheck} aria-labelledby="live-check-title">
       <div className={styles.liveCheckPanel}>
         <h2 id="live-check-title">Проверим Драйви на вашей смене</h2>
