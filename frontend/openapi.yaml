@@ -347,7 +347,7 @@ paths:
         content:
           multipart/form-data:
             schema:
-              $ref: '#/components/schemas/VoiceUploadRequest'
+              $ref: '#/components/schemas/VoiceTranscriptionUploadRequest'
         required: true
       security:
       - {}
@@ -1135,6 +1135,9 @@ components:
           type: string
           minLength: 1
           maxLength: 4096
+        verification_only:
+          type: boolean
+          default: false
       required:
       - audio
     SpeakerResult:
@@ -1292,6 +1295,17 @@ components:
       - model
       - stt_latency_ms
       - transcript
+    VoiceTranscriptionUploadRequest:
+      type: object
+      properties:
+        audio:
+          type: string
+          format: binary
+        silero_vad:
+          type: boolean
+          default: false
+      required:
+      - audio
     VoiceUploadRequest:
       type: object
       properties:

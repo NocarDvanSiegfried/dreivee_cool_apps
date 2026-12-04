@@ -115,7 +115,7 @@ def transcription_request():
         raise TranscriptionUnavailable("Set GROQ_API_KEY in the Django process environment.")
     return {
         "headers": {"Authorization": f"Bearer {api_key}"},
-        "data": {"model": MODEL, "language": "ru", "response_format": "json"},
+        "data": {"model": MODEL, "language": "ru", "response_format": "json", "prompt": "Драйви"},
     }
 
 
