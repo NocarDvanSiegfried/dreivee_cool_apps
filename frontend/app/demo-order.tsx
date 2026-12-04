@@ -112,7 +112,8 @@ export function useDemoRide(apiOrigin: string, replaySession: ReplaySession | un
   const [pickupPath, setPickupPath] = useState<RidePoint[] | null>(null);
   const [driveNotice, setDriveNotice] = useState("");
   const [dismissedNotices, setDismissedNotices] = useState<Record<string, number>>({});
-  const shownNotice = useRef<{ id: string; deadline: number } | null>(null);
+  const shownNotice = useRef<{ id: string; deadline: number; fare: number } | null>(null);
+  const openedFeedOrder = useRef<{ id: string; fare: number } | null>(null);
   useEffect(() => {
     if (!driveNotice) return;
     const timer = window.setTimeout(() => setDriveNotice(""), 4000);
@@ -267,9 +268,10 @@ export function useDemoRide(apiOrigin: string, replaySession: ReplaySession | un
       ...(relocation?.district && !showDemand && !route ? { map_district: relocation.district, map_event_id: null } : {}),
       driver_position: replaySession ? undefined : route ? drivePosition(route, clock.now()) : position,
       feed_order_ids: feedOrderIds, enroute_order: enrouteOrder, smart_enabled: smartEnabled,
+      opened_feed_order: openedFeedOrder.current?.id, opened_feed_fare: openedFeedOrder.current?.fare,
       displayed_order_versions: serverState.current.order_versions,
       destination_zone: filter && "zone" in filter ? filter.zone : undefined,
-      shown_notice: notice?.id, shown_notice_deadline: notice?.deadline };
+      shown_notice: notice?.id, shown_notice_deadline: notice?.deadline, shown_notice_fare: notice?.fare };
   }
 
   useEffect(() => {
@@ -447,7 +449,7 @@ export function useDemoRide(apiOrigin: string, replaySession: ReplaySession | un
     replayEnded: snapshot.replay_ended, shiftEndedAt: snapshot.shift_ended_at_ms,
     workState: snapshot.work_state, smartEnabled: snapshot.smart_enabled, breakDue: snapshot.break_due,
     feedIds: snapshot.feed_ids,
-    dismissedNotices, shownNotice, noticeOrder, smartOrderIds: snapshot.smart_order_ids ?? snapshot.notification_ids ?? [],
+    dismissedNotices, shownNotice, openedFeedOrder, noticeOrder, smartOrderIds: snapshot.smart_order_ids ?? snapshot.notification_ids ?? [],
     dismissSmartOrder: (item: Order) => {
       if (item.noticeDeadline !== undefined) {
         const deadline = item.noticeDeadline;
@@ -824,16 +826,16 @@ function FeedCountdown({ deadline, startedAt, clock }: { deadline: number; start
   }} />;
 }
 
-function OfferCard({ item, ride, sheetContainer, smart = false, smartVoice, openLocalDetails, closeLocalDetails, localDetailsOpen }: {
+function OfferCard({ item, ride, sheetContainer, smart = false, smartVoice, openLocalDetails, closeLocalDetails, localDetailsOpen, covered }: {
   item: Order; ride: Ride; sheetContainer?: HTMLElement | null; smart?: boolean;
   smartVoice?: { avatarState?: AvatarState; toggle: () => void };
-  openLocalDetails?: () => void; closeLocalDetails?: () => void; localDetailsOpen?: boolean;
+  openLocalDetails?: () => void; closeLocalDetails?: () => void; localDetailsOpen?: boolean; covered?: boolean;
 }) {
   const waitingForPassenger = Boolean(ride.earnings?.offer);
   const deadline = item.noticeDeadline ?? item.feedDeadline;
   const canRespond = () => deadline === undefined || ride.clock.now() < deadline;
   const [fareInput, setFareInput] = useState<string | null>(null);
-  const choosingFare = item.pausedAt !== undefined || smart || Boolean(localDetailsOpen);
+  const choosingFare = !covered && (item.pausedAt !== undefined || smart || Boolean(localDetailsOpen));
   const fareTrigger = useRef<HTMLButtonElement>(null);
   const workspace = sheetContainer ?? fareTrigger.current?.closest<HTMLElement>(".ride-workspace");
   const [sendingFare, setSendingFare] = useState(false);
@@ -841,6 +843,12 @@ function OfferCard({ item, ride, sheetContainer, smart = false, smartVoice, open
   const fullscreen = fareInput === null;
   const dialogContainer = workspace?.closest<HTMLElement>(".demo-device-screen") ?? workspace;
   const [closing, setClosing] = useState(false);
+  const opened = ride.openedFeedOrder;
+  useLayoutEffect(() => {
+    if (smart || !dialogContainer || !choosingFare || waitingForPassenger || closing) return;
+    opened.current = { id: item.id, fare: item.fare };
+    return () => { if (opened.current?.id === item.id) opened.current = null; };
+  }, [opened, item.id, item.fare, dialogContainer, choosingFare, waitingForPassenger, closing, smart]);
   useEffect(() => {
     if (!choosingFare) setClosing(false);
     if (!smart || deadline === undefined) return;
@@ -1023,16 +1031,18 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
   const toast = ride.driveNotice || statusToast;
   const detailsOpen = offers.some(item => item.id === localDetailsId || item.pausedAt !== undefined);
   const showSmart = (Boolean(drive) || smartEnabled) && !assistantOpen && (stage === "offer" || stage === "trip") && !waitingForPassenger &&
-    !detailsOpen && !enRouteOpen && !chat && !prompt && toast !== "Спасибо за оценку";
+    !enRouteOpen && !chat && !prompt && toast !== "Спасибо за оценку";
   const routeOrder = drive && offers.find(item => item.id === drive.orderId);
-  const smartOrder = showSmart ? (routeOrder ? ride.noticeOrder(routeOrder) : smartOrders[0]) : undefined;
+  const smartOrder = showSmart ? (routeOrder ? ride.noticeOrder(routeOrder) :
+    smartOrders.find(item => item.id !== localDetailsId && item.pausedAt === undefined)) : undefined;
   const smartId = smartOrder?.id;
   const smartDeadline = smartOrder?.noticeDeadline;
+  const smartFare = smartOrder?.fare;
   const shownNotice = ride.shownNotice;
   useLayoutEffect(() => {
-    if (smartId && smartDeadline) shownNotice.current = { id: smartId, deadline: smartDeadline };
+    if (smartId && smartDeadline && smartFare !== undefined) shownNotice.current = { id: smartId, deadline: smartDeadline, fare: smartFare };
     else if (!assistantOpen || stage !== "trip" || !smartEnabled || waitingForPassenger) shownNotice.current = null;
-  }, [shownNotice, smartId, smartDeadline, assistantOpen, stage, smartEnabled, waitingForPassenger]);
+  }, [shownNotice, smartId, smartDeadline, smartFare, assistantOpen, stage, smartEnabled, waitingForPassenger]);
   useLayoutEffect(() => () => { shownNotice.current = null; }, [shownNotice]);
   useEffect(() => {
     if (!refreshMessage || refreshMessage === "Обновляем заказы…") return;
@@ -1058,7 +1068,8 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
     void refreshOrders();
   }
   const renderCard = (item: Order) => <OfferCard key={item.id} item={item} ride={ride}
-    sheetContainer={sheetContainer}
+    sheetContainer={sheetContainer} covered={Boolean(smartOrder)}
+    smartVoice={{ avatarState: mapVoice?.avatarState, toggle: mapVoice ? endVoice : startVoice }}
     openLocalDetails={item.feedDeadline ? undefined : () => setLocalDetailsId(item.id)}
     closeLocalDetails={item.feedDeadline ? undefined : () => setLocalDetailsId(null)}
     localDetailsOpen={!item.feedDeadline && localDetailsId === item.id} />;
@@ -1108,7 +1119,6 @@ export function DriverOrders({ ride, mapVoice, startVoice, startSmartVoice, endV
         setActionError(result?.answer || "Не удалось сохранить. Попробуйте ещё раз.");
         return;
       }
-      if ((trip || rating || typeof action === "object") && mapVoice && !ride.earnings?.enabled) endVoice();
       setReminder(false);
       setExpanded(false);
       setDraft("");

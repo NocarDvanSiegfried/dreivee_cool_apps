@@ -35,6 +35,8 @@ from .route_addresses import find_address, resolve_city_route
 
 class DemoContext(serializers.Serializer):
     spoken_order = serializers.RegexField(r"^(?:market|theatre|[0-9]+)$", max_length=24, required=False)
+    opened_feed_order = serializers.RegexField(r"^(?:market|theatre|[0-9]+)$", max_length=24, required=False)
+    opened_feed_fare = serializers.IntegerField(min_value=1, required=False)
     spoken_order_version = serializers.RegexField(r"^[0-9a-f]{24}$", required=False)
     displayed_order_versions = serializers.DictField(
         child=serializers.RegexField(r"^[0-9a-f]{24}$"), required=False,
@@ -58,6 +60,7 @@ class DemoContext(serializers.Serializer):
     smart_enabled = serializers.BooleanField(required=False)
     shown_notice = serializers.RegexField(r"^(?:market|theatre|[0-9]+)$", max_length=24, required=False)
     shown_notice_deadline = serializers.IntegerField(min_value=1, required=False)
+    shown_notice_fare = serializers.IntegerField(min_value=1, required=False)
     driver_id = serializers.IntegerField(required=False, allow_null=True, min_value=1, max_value=32767)
 
 
@@ -267,14 +270,23 @@ PICKUP_QUESTION = re.compile(
 def pickup_answer(ride, context):
     state = ride.state
     stage = state["stage"]
-    if stage in {"waiting", "trip"}:
+    notice = context.get("shown_notice") if context.get("shown_notice_deadline") and stage in {"offer", "trip"} else None
+    if stage == "waiting" or (stage == "trip" and not notice):
         text = "Вы уже на месте. Ждём пассажира." if stage == "waiting" else "Подача завершена. Поездка уже началась."
         return result(ride, text, log_details={"action": "info", "order_id": state["order"]})
     if stage == "pickup":
         key = state["order"]
-    elif stage == "offer":
-        key = context.get("spoken_order")
-        if key and (key not in state["visible"] or
+    elif stage == "offer" or notice:
+        key = notice or context.get("opened_feed_order") or context.get("spoken_order")
+        if notice:
+            item = order_book(state).get(key, {})
+            if (key not in state.get("notification_ids", ()) or
+                    item.get("notification_expires_at_ms") != context["shown_notice_deadline"]):
+                return result(ride, "Время отклика на уведомление истекло.")
+        elif context.get("opened_feed_order"):
+            if key not in state["visible"]:
+                return result(ride, "Этот заказ уже недоступен.")
+        elif key and (key not in state["visible"] or
                     context.get("spoken_order_version") != recommendation_version(state, key)):
             return result(ride, "Озвученный заказ уже недоступен.")
         if not key and not state.get("replay", {}).get("competition") and state.get("focus") in state["visible"]:
@@ -283,7 +295,10 @@ def pickup_answer(ride, context):
             return result(ride, "По какому заказу уточнить время подачи?")
     else:
         return result(ride, "Сейчас нет активной подачи.")
-    minutes = order_book(state).get(key, {}).get("pickup_minutes")
+    item = order_book(state).get(key, {})
+    if notice:
+        item = order_scoring.notification_order(item)
+    minutes = item.get("pickup_minutes")
     if minutes is None:
         return result(ride, "Время подачи пока неизвестно.")
     log_details = {"action": "info", "order_id": key}
@@ -344,7 +359,15 @@ def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=Tru
     reply = ""
     speech = None
     hold = ride.state.get("voice_recommendation_hold")
-    if hold and transcript and not caution and normalize(transcript) in {
+    notice = context.get("shown_notice") if context.get("shown_notice_deadline") else None
+    opened = context.get("opened_feed_order")
+    card = notice or (opened if ride.state["stage"] == "offer" else None)
+    accepts_open_card = card and transcript and ride.state["stage"] in {"offer", "trip"} and normalize(transcript) in {
+            "бери", "бери заказ", "бери его", "прими", "прими заказ", "принять", "принять заказ",
+            "возьми", "возьми заказ", "возьми его", "бери возьми"}
+    if accepts_open_card:
+        cmd = {"action": "accept", "order": card}
+    elif hold and transcript and not caution and normalize(transcript) in {
             "да", "бери", "бери заказ", "бери его", "взять", "возьми", "прими", "прими заказ", "принять", "принять заказ"}:
         cmd = {"action": "accept", "order": hold["order"], "voice_hold": hold["until"]}
     elif ride.state["stage"] == "offer" and context.get("advice_claim") and transcript and normalize(transcript) in {"да", "давай", "предложи", "нет", "пропусти"}:
@@ -419,6 +442,22 @@ def demo_events(context, cmd=None, transcript=None, history=(), *, streaming=Tru
         cmd = {"action": "finish", "order": ride.state["order"]}
     elif transcript and cmd and cmd["action"] == "confirm_finish" and ride.state.get("trip_prompt") == "finish":
         cmd = {"action": "finish", "order": ride.state["order"]}
+    if accepts_open_card or (card and transcript and cmd and cmd["action"] == "bid"
+                             and not cmd.get("order") and ride.state["stage"] in {"offer", "trip"}):
+        item = order_book(ride.state).get(card)
+        if card not in ride.state["visible"] or not item:
+            yield "answer", result(ride, "Этот заказ уже недоступен.")
+            return
+        if notice:
+            context = {**context, "notification_expires_at_ms": context["shown_notice_deadline"]}
+            fare = context.get("shown_notice_fare", order_scoring.notification_order(item)["fare"])
+        else:
+            fare = context.get("opened_feed_fare")
+            if fare is None:
+                yield "answer", result(ride, "Проверь цену в карточке заказа.")
+                return
+        cmd = {**cmd, "order": card, "expected_fare": fare,
+               "from_feed": not notice and item.get("fare_paused_at_ms") is None}
     if (transcript and cmd and not cmd.get("expected_fare")
             and cmd["action"] in ("bid", "accept", "decline") and not cmd.get("order")
             and ride.state["stage"] == "offer"):
@@ -759,6 +798,19 @@ def commit_demo(ride, context, cmd, reply, speech, transcript=None):
                 return result(ride, "Этот заказ уже недоступен.")
         if cmd and "voice_hold" not in cmd and cmd["action"] in ("accept", "bid", "decline", "select_order"):
             key = cmd.get("order")
+            if (transcript and cmd.get("expected_fare") and cmd["action"] in ("accept", "bid")
+                    and key in ride.state["visible"] and key in (context.get("shown_notice"), context.get("opened_feed_order"))
+                    and not ride.state["earnings"].get("offer")):
+                item = order_book(ride.state)[key]
+                if "notification_expires_at_ms" in context:
+                    if (key not in ride.state.get("notification_ids", ()) or
+                            item.get("notification_expires_at_ms") != context["notification_expires_at_ms"]):
+                        return result(ride, "Время отклика на уведомление истекло.")
+                    item = order_scoring.notification_order(item)
+                if item["fare"] != cmd["expected_fare"]:
+                    fare = item["fare"]
+                    unit = plural(fare, ("рубль", "рубля", "рублей"))
+                    return result(ride, f"Теперь пассажир предлагает {fare} {unit}. Скажи «Прими» или назови свою цену.")
             version = context.get("order_version") or context.get("displayed_order_versions", {}).get(key)
             if version and (key not in ride.state["visible"] or version != recommendation_version(ride.state, key)):
                 offer = ride.state["earnings"].get("offer")

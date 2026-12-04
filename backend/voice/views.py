@@ -92,6 +92,10 @@ class VoiceTiming(serializers.Serializer):
     http_status = serializers.IntegerField(min_value=100, max_value=599, required=False)
     end_source = serializers.ChoiceField(choices=["vad", "manual"])
     outcome = serializers.ChoiceField(choices=["playing", "stt_error", "answer_error", "audio_error", "audio_blocked", "cancelled"])
+    cancel_reason = serializers.ChoiceField(choices=[
+        "session_changed", "playback_echo", "empty_transcript", "transcript_artifact",
+        "speaker_unverified", "wake_word_required", "answer_pending",
+    ], required=False)
     capture_ms = serializers.IntegerField(min_value=0)
     silence_ms = serializers.IntegerField(min_value=0, required=False)
     recorder_ms = serializers.IntegerField(min_value=0, required=False)

@@ -275,7 +275,7 @@ class ReplayTests(TestCase):
             self.assertIn("попроси рекомендацию", without_speech["answer"])
             heard = {"spoken_order": "101", "spoken_order_version": version}
             self.assertEqual(speak("А далеко ехать?", **heard)["log_details"]["order_id"], "101")
-            self.assertEqual(speak("А сколько до подачи?", **shown, **heard)["log_details"]["order_id"], "101")
+            self.assertEqual(speak("А сколько до подачи?", **shown, **heard)["log_details"]["order_id"], "102")
             clock.return_value += 5
             stale = speak("Бери", **heard)
             self.assertIn("Условия заказа изменились", stale["answer"])
@@ -1322,8 +1322,92 @@ class ReplayTests(TestCase):
             key = recommendation["log_details"]["order_id"]
             fare = state["orders"][key]["fare"]
             clock.return_value = 10031
-            accepted = speak("Прими", shown_notice="201", shown_notice_deadline=10050000)
+            accepted = speak("Прими")
             self.assertEqual(accepted["state"]["earnings"]["offer"], {"order": key, "price": fare})
+
+    def test_voice_accepts_the_open_feed_card_over_a_recommendation(self):
+        with patch("voice.demo_api.time.time", return_value=10000):
+            for phrase in ("Бери", "Возьми"):
+                session = str(uuid4())
+                state = self.client.put(f"/api/demo/feed/{session}/").json()["state"]
+                def speak(text, **context):
+                    return self.client.post("/api/voice/answer/", {
+                        "transcript": text, "demo": dict(session=session, revision=state["revision"],
+                                                         request_id=str(uuid4()), **context),
+                    }, content_type="application/json").json()
+                recommendation = speak("Какой заказ лучше взять?")
+                state = recommendation["state"]
+                selected = next(k for k in reversed(state["feed_ids"]) if k != recommendation["log_details"]["order_id"])
+                response = speak(phrase, opened_feed_order=selected, opened_feed_fare=state["orders"][selected]["fare"])
+                self.assertEqual(response["state"]["earnings"]["offer"]["order"], selected)
+
+    def test_voice_counteroffer_uses_open_card_and_its_limit(self):
+        with patch("voice.demo_api.time.time", return_value=10000):
+            for order, amount, allowed in (("117", 600, False), ("117", 590, True), ("105", 600, True)):
+                with self.subTest(order=order, amount=amount):
+                    session = str(uuid4())
+                    state = self.client.put(f"/api/demo/feed/{session}/").json()["state"]
+                    reply = self.client.post("/api/voice/answer/", {
+                        "transcript": f"Предложи {amount} рублей",
+                        "demo": {"session": session, "revision": state["revision"], "request_id": str(uuid4()),
+                                 "opened_feed_order": order, "opened_feed_fare": state["orders"][order]["fare"]},
+                    }, content_type="application/json").json()
+                    offer = reply["state"]["earnings"]["offer"]
+                    if allowed:
+                        self.assertEqual(offer, {"order": order, "price": amount})
+                    else:
+                        self.assertIsNone(offer)
+                        self.assertIn("Максимум 590", reply["answer"])
+
+    def test_visible_card_controls_pickup_and_acceptance(self):
+        with patch("voice.demo_api.time.time", return_value=10000) as clock:
+            session = str(uuid4())
+            state = self.client.put(f"/api/demo/feed/{session}/").json()["state"]
+            def speak(text, **context):
+                nonlocal state
+                reply = self.client.post("/api/voice/answer/", {
+                    "transcript": text, "demo": dict(session=session, revision=state["revision"],
+                                                      request_id=str(uuid4()), **context),
+                }, content_type="application/json").json()
+                state = reply["state"]
+                return reply
+            clock.return_value = 10029
+            spoken = speak("Какой заказ лучше взять?")["log_details"]
+            previous = dict(spoken_order=spoken["order_id"])
+            opened = next(k for k in state["feed_ids"] if k not in (spoken["order_id"], "market"))
+            card = dict(opened_feed_order=opened, opened_feed_fare=state["orders"][opened]["fare"], **previous)
+            pickup = speak("Сколько до пассажира?", **card)
+            self.assertEqual(pickup["log_details"]["order_id"], opened)
+            self.assertIn(str(state["orders"][opened]["pickup_minutes"]), pickup["answer"])
+            clock.return_value = 10031
+            state = self.client.get(f"/api/demo/replay/{session}/").json()["state"]
+            smart_id, = state["notification_ids"]
+            self.assertNotIn(smart_id, (opened, spoken["order_id"]))
+            smart = state["orders"][smart_id]
+            context = dict(**card, shown_notice=smart_id, shown_notice_deadline=smart["notification_expires_at_ms"],
+                           shown_notice_fare=smart["fare"])
+            self.assertEqual(speak("Прими", **context)["state"]["earnings"]["offer"], {"order": smart_id, "price": smart["fare"]})
+
+    def test_changed_card_fare_waits_for_fresh_consent(self):
+        with patch("voice.demo_api.time.time", return_value=10000):
+            for kind in ("feed", "notice"):
+                session = str(uuid4())
+                state = self.client.put(f"/api/demo/feed/{session}/").json()["state"]
+                key = "market" if kind == "notice" else "105"
+                item = state["orders"][key]
+                fare = item["fare"]
+                for shown_fare in (fare - 10, fare):
+                    view = (dict(shown_notice=key, shown_notice_deadline=item["notification_expires_at_ms"], shown_notice_fare=shown_fare)
+                            if kind == "notice" else dict(opened_feed_order=key, opened_feed_fare=shown_fare))
+                    reply = self.client.post("/api/voice/answer/", {"transcript": "Прими", "demo": dict(
+                        session=session, revision=state["revision"], request_id=str(uuid4()), **view,
+                    )}, content_type="application/json").json()
+                    state = reply["state"]
+                    if shown_fare != fare:
+                        self.assertIsNone(state["earnings"]["offer"])
+                        self.assertIn(f"предлагает {fare}", reply["answer"])
+                    else:
+                        self.assertEqual(state["earnings"]["offer"], {"order": key, "price": fare})
 
     def test_main_demo_keeps_feed_after_notice_expiry_and_supports_counteroffers(self):
         session = str(uuid4())

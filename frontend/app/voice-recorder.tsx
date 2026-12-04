@@ -103,9 +103,11 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     return () => { window.removeEventListener("storage", syncProfile); voiceCheck.current?.abort(); };
   }, []);
   const microphoneCommand = useEffectEvent((text: string, verified: boolean) => {
-    if (/^\s*продолжение следует[.!…\s]*$/iu.test(text)) return undefined;
-    if (driverVoice) return verified ? addressedCommand(text) ?? text : undefined;
-    return noisyCabin ? addressedCommand(text) : text;
+    if (!text.trim()) return { reason: "empty_transcript" } as const;
+    if (/^\s*продолжение следует[.!…\s]*$/iu.test(text)) return { reason: "transcript_artifact" } as const;
+    if (driverVoice && !verified) return { reason: "speaker_unverified" } as const;
+    const command = driverVoice ? addressedCommand(text) ?? text : noisyCabin ? addressedCommand(text) : text;
+    return command ? { command } as const : { reason: "wake_word_required" } as const;
   });
   const adviceReply = useRef<string | null>(null);
   const driverTurn = useRef(0);
@@ -408,24 +410,26 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     return conversation.send(text, claim ? context.then(value => ({ ...value, advice_claim: claim })) : context, timing, cautious);
   }
   const waitForInput = speaking ? !bargeIn : processing || preparingAdvice;
+  const utteranceContext = useRef<ReturnType<typeof ride.context> | null>(null);
   const input = useVoiceInput(listening && (bargeIn || !mobilePlayback), coolingDown || waitForInput, workspace, async (audio, speechEnd, source, sentManually, early, interruption, capture) => {
     driverTurn.current++;
     const epochOffset = ride.clock.epochOffset();
     const id = session.current;
     const spoken = lastAudibleOrder.current;
-    const captured = interruption?.done ? interruption.done.then(() => ride.context()) : ride.context();
+    const captured = utteranceContext.current ?? ride.context();
+    utteranceContext.current = null;
     const context = captured.then(value => ({ ...value, ...spoken }));
     async function dispatch(text: string, timing: VoiceTiming, verified = false, overlap = false) {
       if (interruption?.done) await interruption.done;
-      if (id !== session.current) return timing.finish("cancelled");
+      if (id !== session.current) return timing.cancel("session_changed");
       if (interruption && !verified && repeatsPlayback(text, interruption.text)) {
         input.listenAgain();
-        return timing.finish("cancelled");
+        return timing.cancel("playback_echo");
       }
-      const transcript = microphoneCommand(text, verified);
-      if (!transcript) {
+      const { command: transcript, reason } = microphoneCommand(text, verified);
+      if (reason) {
         input.listenAgain();
-        return timing.finish("cancelled");
+        return timing.cancel(reason);
       }
       timing.log.command(competition ? text : transcript);
       if (overlap) {
@@ -458,8 +462,14 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
       }
       if (!endsConversation(transcript)) {
         const displayed = await context;
-        const answersVisibleNotice = displayed.shown_notice && /^(?:бери|прими|принять|пропусти|пропустить)(?: заказ)?$/u.test(choice);
-        void sendDriverReply(transcript, context, timing, Boolean(interruption && !verified && !answersVisibleNotice));
+        const answersVisibleCard = (displayed.shown_notice || displayed.opened_feed_order) &&
+          /^(?:бери|возьми|прими|принять|пропусти|пропустить)(?: заказ)?$/u.test(choice);
+        // Echo and detected speakers were checked above. Interrupting our own
+        // playback does not by itself add a second speaker to an arrival report.
+        const reportsArrival = ride.stage === "trip" && choice === "мы приехали";
+        const givesCancelReason = ride.tripPrompt === "cancel" &&
+          /^(?:у меня )?(?:машина сломалась|сломалась машина)$/u.test(choice);
+        void sendDriverReply(transcript, context, timing, Boolean(interruption && !verified && !answersVisibleCard && !reportsArrival && !givesCancelReason));
         return;
       }
       await finishVoiceConversation(timing);
@@ -511,7 +521,9 @@ export function VoiceRecorder({ apiOrigin, replaySession, shiftPanel, startFree 
     setError(message);
     setMuted(true);
   }, (audio, signal) => transcribeVoice({ audio }, { baseURL: apiOrigin, signal }),
-  audioContext, noisyCabin, Boolean(driverVoice), playingText, conversation.interrupt);
+  audioContext, noisyCabin, Boolean(driverVoice), playingText, conversation.interrupt, () => {
+    utteranceContext.current = ride.context();
+  });
   const sayModePrompt = useEffectEvent((prompt: "intro" | "shift_question") => {
     const clip = modeReplies[prompt];
     if (prompt === "intro") {

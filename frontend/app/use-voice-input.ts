@@ -20,7 +20,7 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
   onFailure: (message: string) => void,
   onEarlyAudio: (audio: File, signal: AbortSignal) => Promise<VoiceTranscript>,
   sharedAudioContext: RefObject<AudioContext | null>, noisyCabin: boolean, verifySpeaker: boolean,
-  playingText: RefObject<string>, onInterrupt: () => Promise<void> | undefined) {
+  playingText: RefObject<string>, onInterrupt: () => Promise<void> | undefined, onSpeechStart: () => void) {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [manual, setManual] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -32,6 +32,7 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
   const submit = useEffectEvent(onAudio);
   const requestEarly = useEffectEvent(onEarlyAudio);
   const interrupt = useEffectEvent(onInterrupt);
+  const startUtterance = useEffectEvent(onSpeechStart);
   const [interrupting, setInterrupting] = useState(false);
   const suspended = waiting && !interrupting;
 
@@ -175,6 +176,7 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
     }
     finish.current = () => {
       if (recorder.state !== "recording") return;
+      if (!hasSpeech) startUtterance();
       hasSpeech = true;
       manualEnd = performance.now();
       early.cancel();
@@ -219,6 +221,7 @@ export function useVoiceInput(enabled: boolean, waiting: boolean, workspaceRef: 
         loudSince = loud ? loudSince ?? now : undefined;
         capturingSpeech.current = hasSpeech || loudSince !== undefined;
         if (loudSince !== undefined && (hasSpeech || now - loudSince >= (playback ? 160 : speechOnsetMs))) {
+          if (!hasSpeech) startUtterance();
           if (playback && !interruption) {
             setInterrupting(true);
             interruption = { text: playback, done: interrupt() };

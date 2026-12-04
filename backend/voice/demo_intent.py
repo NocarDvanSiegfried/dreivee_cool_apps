@@ -222,7 +222,7 @@ def spoken_bid_amount(text, *, awaiting_bid=False):
 def can_confirm_early(text):
     # Match complete phrases. The normal endpoint still validates the trip state and revision.
     phrase = normalize(text)
-    if phrase in PHRASES["arrive"]:
+    if phrase in PHRASES["arrive"] or phrase in {"убери фильтры", "убери фильтр", "убери фильтры пожалуйста"}:
         return True
     if RECOMMEND.fullmatch(phrase) or phrase in PHRASES["recommend"]:
         return True
@@ -266,6 +266,9 @@ def local_intent(text, state):
     cancel_reasons = {"отказываюсь выполнить заказ", "ложный вызов", "сломалась машина", "неверный адрес",
                       "пассажир не вышел", "пассажир не отвечает", "пассажир не пришел"}
     address_reasons = {"адрес неверный", "адрес неправильный", "неправильный адрес", "указан неверный адрес"}
+    reason_aliases = {reason: "Неверный адрес" for reason in address_reasons}
+    reason_aliases.update(dict.fromkeys(("машина сломалась", "у меня машина сломалась", "у меня сломалась машина",
+                                         "сломалась машина", "машина сломалась у меня"), "Сломалась машина"))
     if stage in {"pickup", "waiting", "trip"} and "?" not in text:
         explicit_reason = re.fullmatch(rf"{cancel_command}(?: пожалуйста)? (.+)", request)
         if explicit_reason:
@@ -273,16 +276,16 @@ def local_intent(text, state):
             if (0 < len(reason) <= 500 and reason not in {"пожалуйста", "причина", "причина отмены", "потому что", "отмена", "нет"}
                     and not re.match(r"^(?:не надо|не отменяй|передумал[аи]?|как|почему|можно ли)\b", reason)):
                 return {"action": "cancel_trip", "order": state["order"],
-                        "text": "Неверный адрес" if reason in address_reasons else reason.capitalize()}
+                        "text": reason_aliases.get(reason, reason.capitalize())}
     if prompt and "?" not in text:
         if request in {"нет", "отмена", "не отменяй", "продолжить поездку", "продолжаем поездку"}:
             return {"action": "dismiss_trip_prompt"}
         if prompt == "finish" and request in {"да", "подтверждаю", "да выполнил", "заказ выполнен"}:
             return {"action": "confirm_finish"}
         if prompt == "cancel":
-            if request in cancel_reasons or request in address_reasons:
+            if request in cancel_reasons or request in reason_aliases:
                 return {"action": "cancel_trip", "order": state["order"],
-                        "text": "Неверный адрес" if request in address_reasons else request.capitalize()}
+                        "text": reason_aliases.get(request, request.capitalize())}
             reason = re.fullmatch(r"\s*причина(?: отмены)?\s*[:,—-]?\s+(.+?)\s*", text, re.I)
             if reason and phrase not in {"причина", "причина отмены"} and len(reason[1].strip()) <= 500:
                 return {"action": "cancel_trip", "order": state["order"], "text": reason[1]}
